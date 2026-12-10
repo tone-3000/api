@@ -25,11 +25,12 @@ function ModelRow({ model, tone }: { model: Model; tone: Props['tone'] }) {
   const [error, setError] = useState<string | null>(null);
 
   // model_url requires Bearer auth, so the client fetches the file.
+  const kind = previewKind(tone);
   const source = useMemo<PreviewSource>(() => ({
     id: `model-${model.id}`,
-    kind: previewKind(tone),
+    kind,
     load: () => t3kClient.fetchModelFile(model.model_url),
-  }), [model.id, model.model_url, tone.format, tone.gear]);
+  }), [model.id, model.model_url, kind]);
 
   const handleDownload = async () => {
     setDownloading(true);

@@ -141,7 +141,9 @@ button.tone-card:hover { border-color: var(--accent); box-shadow: 0 2px 8px rgba
 .model-row-info { display: flex; align-items: center; gap: 10px; }
 .model-row-name { font-size: 14px; font-weight: 500; }
 .model-row-actions { display: flex; align-items: center; gap: 8px; }
-.model-row-actions .neural-amp-modeler { border-radius: 8px; overflow: hidden; padding: 4px; display: flex; align-items: center; }
+.preview-btn { width: 32px; height: 32px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; border: none; border-radius: 50%; background: var(--accent); color: #fff; transition: background 0.15s; }
+.preview-btn:hover:not(:disabled) { background: var(--accent-hover); }
+.preview-spinner { width: 14px; height: 14px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.35); border-top-color: #fff; animation: spin 0.6s linear infinite; }
 .model-row-error { font-size: 12px; color: var(--error); }
 .empty-list { color: var(--text-2); font-size: 13px; padding: 16px 0; }
 

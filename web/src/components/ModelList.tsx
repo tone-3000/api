@@ -1,9 +1,9 @@
 // src/components/ModelList.tsx
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { T3kSlimPlayer, DEFAULT_MODELS, DEFAULT_IRS, DEFAULT_INPUTS } from 'neural-amp-modeler-wasm';
-import type { Model as NamModel, IR, Input } from 'neural-amp-modeler-wasm';
+import { useMemo, useState } from 'react';
 import { t3kClient } from '../client';
+import type { PreviewKind, PreviewSource } from '../preview';
 import { Format, Gear, type Model, type Tone } from '../types';
+import { PreviewButton } from './PreviewButton';
 
 interface Props {
   models: Model[];
@@ -11,48 +11,26 @@ interface Props {
   tone: Pick<Tone, 'format' | 'gear'>;
 }
 
-// DEFAULT_IRS[0] is "None"; the rest are cab IRs. DEFAULT_MODELS[0] is a clean amp.
-const NO_IR = DEFAULT_IRS[0];
-const FALLBACK_CAB = DEFAULT_IRS.find((ir) => ir.url) ?? NO_IR;
-const FALLBACK_AMP = DEFAULT_MODELS[0];
-const DEMO_INPUT: Input = DEFAULT_INPUTS[0];
-
-/**
- * Preview chain for one model:
- * - NAM amp heads play through a stock cab IR (they need one to sound right)
- * - Other NAM captures (amp + cab, pedals, …) play dry
- * - IRs play behind a stock clean amp
- */
 function canPreview(tone: Props['tone']): boolean {
   return tone.format === Format.Nam || tone.format === Format.Ir;
+}
+
+function previewKind(tone: Props['tone']): PreviewKind {
+  if (tone.format === Format.Ir) return 'ir';
+  return tone.gear === Gear.Amp ? 'amp-head' : 'capture';
 }
 
 function ModelRow({ model, tone }: { model: Model; tone: Props['tone'] }) {
   const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Track the blob URL so we can revoke it on unmount and avoid leaking memory.
-  const blobUrlRef = useRef<string | null>(null);
-  useEffect(() => () => {
-    if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
-  }, []);
-
-  const getData = useCallback(async (): Promise<{ model: NamModel; ir: IR; input: Input }> => {
-    if (!blobUrlRef.current) {
-      // model_url requires Bearer auth, so fetch it and hand the player a blob URL.
-      blobUrlRef.current = URL.createObjectURL(await t3kClient.fetchModelFile(model.model_url));
-    }
-    const url = blobUrlRef.current;
-
-    if (tone.format === Format.Ir) {
-      return { model: FALLBACK_AMP, ir: { name: model.name, url, mix: 1, gain: 1 }, input: DEMO_INPUT };
-    }
-    return {
-      model: { name: model.name, url, default: true },
-      ir: tone.gear === Gear.Amp ? FALLBACK_CAB : NO_IR,
-      input: DEMO_INPUT,
-    };
-  }, [model.model_url, model.name, tone.format, tone.gear]);
+  // model_url requires Bearer auth, so the client fetches the file.
+  const kind = previewKind(tone);
+  const source = useMemo<PreviewSource>(() => ({
+    id: `model-${model.id}`,
+    kind,
+    load: () => t3kClient.fetchModelFile(model.model_url),
+  }), [model.id, model.model_url, kind]);
 
   const handleDownload = async () => {
     setDownloading(true);
@@ -74,10 +52,7 @@ function ModelRow({ model, tone }: { model: Model; tone: Props['tone'] }) {
       <div className="model-row-actions">
         {error && <span className="model-row-error">{error}</span>}
         {canPreview(tone) ? (
-          // Wrap in .neural-amp-modeler so the package's scoped styles apply.
-          <div className="neural-amp-modeler">
-            <T3kSlimPlayer id={`model-${model.id}`} getData={getData} />
-          </div>
+          <PreviewButton source={source} name={model.name} />
         ) : (
           <span className="model-row-unsupported">Preview unavailable</span>
         )}

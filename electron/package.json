@@ -19,7 +19,7 @@
     "dist:dir": "npm run build && electron-builder --dir"
   },
   "dependencies": {
-    "neural-amp-modeler-wasm": "^2.0.1"
+    "neural-amp-modeler-wasm": "^4.0.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

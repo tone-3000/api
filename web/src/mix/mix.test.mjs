@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { level, match } from './audio.ts';
+import { disposeOfflineNode, level, match } from './audio.ts';
 import { constantPcm, makeWav, readRig, saveRig } from './files.ts';
 
 function audio(...channels) {
@@ -10,6 +10,39 @@ function audio(...channels) {
     getChannelData: c => data[c],
   };
 }
+
+test('worklet ports close once on reply, failure or timeout, including a late reply', async () => {
+  const stub = () => {
+    const reply = Promise.withResolvers();
+    const calls = { disconnect: 0, dispose: 0, close: 0 };
+    const node = {
+      disconnect() { calls.disconnect++; },
+      dispose() { calls.dispose++; return reply.promise; },
+      port: { onmessage() {}, close() { calls.close++; } },
+    };
+    disposeOfflineNode(node);
+    disposeOfflineNode(node);
+    assert.deepEqual(calls, { disconnect: 1, dispose: 1, close: 0 });
+    assert.equal(typeof node.port.onmessage, 'function');
+    return { reply, node, calls };
+  };
+  const ok = stub(), failed = stub(), lost = stub();
+  ok.reply.resolve();
+  failed.reply.reject(new Error('Offline context closed'));
+  await Promise.resolve();
+  assert.equal(ok.calls.close, 1);
+  assert.equal(failed.calls.close, 1);
+  assert.equal(lost.calls.close, 0);
+  await new Promise(resolve => setTimeout(resolve, 1050));
+  assert.equal(lost.calls.close, 1);
+  lost.reply.resolve();
+  await Promise.resolve();
+  for (const { node, calls } of [ok, failed, lost]) {
+    disposeOfflineNode(node);
+    assert.equal(node.port.onmessage, null);
+    assert.deepEqual(calls, { disconnect: 1, dispose: 1, close: 1 });
+  }
+});
 
 test('level matching uses every channel and leaves room for the backing', () => {
   const pulse = Array(160).fill(0);

@@ -1,6 +1,27 @@
 import { NamEngine, type NamNode } from 'neural-amp-modeler-wasm';
 import { checkStage, constantPcm, rate, type Rig } from './files.ts';
 
+const retiring = new WeakSet<NamNode>();
+
+// Keep the port open for a destroy reply, but never block playback waiting
+// for a completed offline context to service another worklet message.
+export function disposeOfflineNode(node: NamNode) {
+  if (retiring.has(node)) return;
+  retiring.add(node);
+  node.disconnect();
+  node.onprocessorerror = null;
+  let closed = false;
+  function close() {
+    if (closed) return;
+    closed = true;
+    clearTimeout(timer);
+    node.port.onmessage = null;
+    node.port.close();
+  }
+  const timer = setTimeout(close, 1000);
+  void node.dispose().then(close, close);
+}
+
 async function decode(file: File, impulse = false) {
   const maxSeconds = impulse ? 2 : 30;
   const invalid = new Error(file.name + ' must be a mono or stereo WAV up to ' + maxSeconds + ' seconds.');
@@ -23,6 +44,7 @@ async function render(rig: Rig, dry: AudioBuffer, length: number) {
   const lead = Math.round(0.5 * rate) + (ir?.length ?? 0);
   const ctx = new OfflineAudioContext(ir?.numberOfChannels ?? 1, length + lead, rate);
   const nodes: NamNode[] = [];
+  let ended = false;
   let timer: number | undefined;
   let fail: (error: Error) => void;
   const failure = new Promise<never>((_, reject) => {
@@ -41,6 +63,10 @@ async function render(rig: Rig, dry: AudioBuffer, length: number) {
       if (!file) continue;
       checkStage(file, 'nam');
       const node = await engine.createNode();
+      if (ended) {
+        disposeOfflineNode(node);
+        throw new Error('The render has ended.');
+      }
       nodes.push(node);
       node.onprocessorerror = () => fail(new Error('The audio engine stopped while loading ' + file.name));
       const info = await node.loadModel(await file.text()).catch(() => {
@@ -66,13 +92,9 @@ async function render(rig: Rig, dry: AudioBuffer, length: number) {
   try {
     return await Promise.race([run(), failure]);
   } finally {
+    ended = true;
     clearTimeout(timer);
-    // A completed offline context may stop servicing worklet messages. Never
-    // hold a finished take waiting for teardown of its private WASM heap.
-    for (const node of nodes) {
-      node.disconnect();
-      void node.dispose().catch(() => {});
-    }
+    nodes.forEach(disposeOfflineNode);
   }
 }
 

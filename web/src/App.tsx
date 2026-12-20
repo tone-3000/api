@@ -157,6 +157,17 @@ export default function App() {
           <span className="demo-card-cta">Open Demo →</span>
         </button>
 
+        <a className="demo-card" href="./dna.html">
+          <div className="demo-card-tag">Local audio</div>
+          <h2 className="demo-card-title">Tone DNA</h2>
+          <p className="demo-card-product">Playing response</p>
+          <p className="demo-card-desc">
+            Compare the same soft and hard notes through several amps. Pin a reference and hear which models keep the attack or clean up when you play softly.
+          </p>
+          <div className="demo-card-use-case">Compare local captures by feel</div>
+          <span className="demo-card-cta">Open Demo →</span>
+        </a>
+
         {import.meta.env.DEV && (
           <button className="demo-card" onClick={() => navigateTo('lan-flow')}>
             <div className="demo-card-tag">LAN-relay Flow (dev only)</div>

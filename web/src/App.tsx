@@ -173,6 +173,16 @@ export default function App() {
             <span className="demo-card-cta">Open Demo →</span>
           </button>
         )}
+        <a className="demo-card" href="./mix.html">
+          <div className="demo-card-tag">Local audio</div>
+          <h2 className="demo-card-title">Find My Tone in the Mix</h2>
+          <p className="demo-card-product">Blind rig comparison</p>
+          <p className="demo-card-desc">
+            Play your own dry part against a backing track. Switch between level-matched rigs without losing your place, then reveal and save your pick.
+          </p>
+          <div className="demo-card-use-case">Choose a rig in the context of a song</div>
+          <span className="demo-card-cta">Open Demo →</span>
+        </a>
 
       </div>
     </div>

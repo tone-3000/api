@@ -1,20 +1,48 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { match } from './audio.ts';
-import { makeWav, readRig, saveRig } from './files.ts';
+import { level, match } from './audio.ts';
+import { constantPcm, makeWav, readRig, saveRig } from './files.ts';
 
-const audio = (...channels) => ({
-  length: channels[0].length, numberOfChannels: channels.length, sampleRate: 48000,
-  getChannelData: c => Float32Array.from(channels[c]),
-});
+function audio(...channels) {
+  const data = channels.map(values => Float32Array.from(values));
+  return {
+    length: data[0].length, numberOfChannels: data.length, sampleRate: 48000,
+    getChannelData: c => data[c],
+  };
+}
 
 test('level matching uses every channel and leaves room for the backing', () => {
-  const pulse = Array(80).fill(0);
+  const pulse = Array(160).fill(0);
   pulse[32] = 0.9;
+  pulse[33] = -0.9;
   const [steady, quiet, transient] = match([audio([1, -1]), audio([0, 0], [0.125, -0.125]), audio(pulse)]);
   assert.ok(Math.abs(steady.gain - quiet.gain * 0.125 / Math.SQRT2) < 1e-8);
   assert.ok(Math.abs(steady.gain - transient.gain * 0.9 / Math.sqrt(80)) < 1e-8);
   assert.ok(quiet.gain * 0.125 + transient.gain * 0.9 <= 0.901);
+});
+
+test('a different DC bias per channel does not change the playback trim or input drive', () => {
+  const biased = audio([0.75, 0.25], [-0.5, -1]);
+  assert.equal(level(biased).rms, 0.25);
+  assert.deepEqual([...biased.getChannelData(0)], [0.75, 0.25]);
+  const [clean, processed] = match([audio([0.25, -0.25]), biased]);
+  assert.equal(processed.gain, clean.gain);
+  for (const c of [0, 1]) assert.deepEqual([...processed.audio.getChannelData(c)], [0.25, -0.25]);
+});
+
+test('constant recordings are silent even with opposite biases on each channel', () => {
+  assert.throws(() => level(audio([0.8, 0.8, 0.8])), /Silent/);
+  assert.throws(() => match([audio([0.5, 0.5], [-0.5, -0.5])]), /Silent/);
+});
+
+test('before resampling, detect constant stereo frames and retain a right-only signal', async () => {
+  const dc = audio([0.25, 0.25, 0.25], [-0.5, -0.5, -0.5]);
+  dc.sampleRate = 44100;
+  const bytes = await makeWav(dc, 1).arrayBuffer();
+  assert.equal(constantPcm(bytes), true);
+  assert.equal(constantPcm(bytes.slice(0, -1)), false);
+  dc.getChannelData(1)[2] = 0.25;
+  assert.equal(constantPcm(await makeWav(dc, 1).arrayBuffer()), false);
 });
 
 test('silent or invalid audio never gets an infinite gain', () => {
@@ -27,6 +55,16 @@ test('24-bit stem interleaves left and right with the selected gain', async () =
   assert.equal(wav.readUInt16LE(34), 24);
   assert.equal(wav.readUInt32LE(40), 12);
   assert.deepEqual([44, 47, 50, 53].map(i => wav.readIntLE(i, 3)), [-2097152, 0, 0, 2097152]);
+});
+
+test('odd 24-bit mono WAVs count padding only in RIFF length', async () => {
+  for (const frames of [1, 2, 3]) {
+    const wav = Buffer.from(await makeWav(audio(Array(frames).fill(1)), 1).arrayBuffer());
+    assert.equal(wav.readUInt32LE(40), frames * 3);
+    assert.equal(wav.readUInt32LE(4), wav.length - 8);
+    assert.equal(wav.length, 44 + frames * 3 + frames % 2);
+    assert.equal(wav.at(-1), frames % 2 ? 0 : 127);
+  }
 });
 
 const rig = {

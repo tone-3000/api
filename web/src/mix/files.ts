@@ -68,15 +68,40 @@ export async function readRig(file: File): Promise<Rig> {
   }
 }
 
+// Browser resampling can add edge transients and ripple to a perfectly constant
+// source. Check repeated PCM frames before decodeAudioData changes the rate.
+export function constantPcm(bytes: ArrayBuffer) {
+  const view = new DataView(bytes);
+  let stride = 0;
+  for (let p = 12; p + 8 <= bytes.byteLength;) {
+    const tag = view.getUint32(p);
+    const size = view.getUint32(p + 4, true);
+    p += 8;
+    if (p + size > bytes.byteLength) return false;
+    if (tag === 0x666d7420 && size >= 16) { // fmt
+      if (![1, 3, 0xfffe].includes(view.getUint16(p, true))) return false;
+      stride = view.getUint16(p + 12, true);
+    }
+    if (tag === 0x64617461 && stride && size >= stride) { // data
+      const data = new Uint8Array(bytes, p, size);
+      for (let i = stride; i < size; i++) if (data[i] !== data[i - stride]) return false;
+      return true;
+    }
+    p += size + size % 2;
+  }
+  return false;
+}
+
 // Standard little-endian 24-bit PCM. Playback trim is applied once at the output.
 export function makeWav(buffer: AudioBuffer, gain: number) {
   const channels = Array.from({ length: buffer.numberOfChannels }, (_, i) => buffer.getChannelData(i));
   const size = buffer.length * channels.length * 3;
-  const bytes = new ArrayBuffer(44 + size);
+  // RIFF chunks end on a word boundary. The pad is outside the data chunk.
+  const bytes = new ArrayBuffer(44 + size + size % 2);
   const view = new DataView(bytes);
   const text = (offset: number, tag: string) => new Uint8Array(bytes, offset).set(new TextEncoder().encode(tag));
   text(0, 'RIFF');
-  view.setUint32(4, size + 36, true);
+  view.setUint32(4, bytes.byteLength - 8, true);
   text(8, 'WAVEfmt ');
   view.setUint32(16, 16, true);
   view.setUint16(20, 1, true);

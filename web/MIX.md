@@ -20,7 +20,9 @@ The browser decodes at 48 kHz, takes the shorter recording as the loop length an
 
 Each full-size NAM runs with calibration and normalization off. Gains into and between stages are unity. The optional cabinet is a fully wet convolution with normalization off. The player preserves delay embedded in the capture or impulse. It does not estimate offsets between recordings.
 
-The player measures RMS across every sample and channel of each rendered part and the backing. It picks a common RMS target of at most 0.08 and lowers it until every bus has a sample peak of at most 0.45. This leaves headroom for the sum when the backing slider is at 100%. RMS matching reduces level bias, though different spectra can still sound louder or softer. During playback all buffers loop from a common start time and only gains change, with a 6 ms time constant.
+The player rejects silent and DC-only recordings. It preserves the input drive through the whole chain. After rendering, it removes each channel's mean from the completed parts and the backing, then measures RMS across all channels. The solo WAV uses the same centered audio as playback.
+
+The player picks a common RMS target of at most 0.08 and lowers it until every bus has a sample peak of at most 0.45. This leaves headroom for the sum when the backing slider is at 100%. RMS matching reduces level bias, though different spectra can still sound louder or softer. During playback all buffers loop from a common start time and only gains change, with a 6 ms time constant.
 
 ## Rig format
 

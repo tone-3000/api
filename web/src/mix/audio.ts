@@ -1,12 +1,14 @@
 import { NamEngine, type NamNode } from 'neural-amp-modeler-wasm';
-import { checkStage, rate, type Rig } from './files.ts';
+import { checkStage, constantPcm, rate, type Rig } from './files.ts';
 
-async function decode(file: File, maxSeconds: number) {
+async function decode(file: File, impulse = false) {
+  const maxSeconds = impulse ? 2 : 30;
   const invalid = new Error(file.name + ' must be a mono or stereo WAV up to ' + maxSeconds + ' seconds.');
   if (file.size > 32 * 1024 * 1024 || !/\.wav$/i.test(file.name)) throw invalid;
   const bytes = await file.arrayBuffer();
   const header = new TextDecoder().decode(bytes.slice(0, 12));
   if (!header.startsWith('RIFF') || !header.endsWith('WAVE')) throw invalid;
+  if (!impulse && constantPcm(bytes)) throw new Error('Silent recording. Choose a clip with audio.');
   const ctx = new OfflineAudioContext(2, 1, rate);
   const buffer = await ctx.decodeAudioData(bytes).catch(() => { throw invalid; });
   if (buffer.duration > maxSeconds || buffer.numberOfChannels > 2) throw invalid;
@@ -17,7 +19,7 @@ async function decode(file: File, maxSeconds: number) {
 // listener's audio thread. Prime from the end of the loop to include cab tails.
 async function render(rig: Rig, dry: AudioBuffer, length: number) {
   if (rig.cab) checkStage(rig.cab, 'ir');
-  const ir = rig.cab && await decode(rig.cab, 2);
+  const ir = rig.cab && await decode(rig.cab, true);
   const lead = Math.round(0.5 * rate) + (ir?.length ?? 0);
   const ctx = new OfflineAudioContext(ir?.numberOfChannels ?? 1, length + lead, rate);
   const nodes: NamNode[] = [];
@@ -58,19 +60,18 @@ async function render(rig: Rig, dry: AudioBuffer, length: number) {
     }
     tail.connect(ctx.destination);
     input.start(0, ((length - lead % length) % length) / rate);
-    const rendered = await ctx.startRendering();
-    await Promise.all(nodes.map(node => node.dispose()));
-    return excerpt(rendered, length, lead);
+    return excerpt(await ctx.startRendering(), length, lead);
   }
 
   try {
     return await Promise.race([run(), failure]);
   } finally {
     clearTimeout(timer);
-    // Error paths can leave a worklet unable to acknowledge a dispose request.
+    // A completed offline context may stop servicing worklet messages. Never
+    // hold a finished take waiting for teardown of its private WASM heap.
     for (const node of nodes) {
       node.disconnect();
-      node.port.close();
+      void node.dispose().catch(() => {});
     }
   }
 }
@@ -83,12 +84,19 @@ function excerpt(input: AudioBuffer, length: number, start = 0) {
   return clip;
 }
 
-export function level(audio: AudioBuffer) {
+// Measure only the audible signal. Leave the raw DI unchanged when validating
+// it, and remove offsets only on the backing and completed playback buffers.
+export function level(audio: AudioBuffer, center = false) {
   let peak = 0;
   let sum = 0;
   for (let c = 0; c < audio.numberOfChannels; c++) {
     const data = audio.getChannelData(c);
-    for (const sample of data) {
+    let dc = 0;
+    for (let i = 0; i < data.length; i++) dc += data[i];
+    dc /= data.length;
+    for (let i = 0; i < data.length; i++) {
+      const sample = data[i] - dc;
+      if (center) data[i] = sample;
       peak = Math.max(peak, Math.abs(sample));
       sum += sample * sample;
     }
@@ -100,14 +108,14 @@ export function level(audio: AudioBuffer) {
 
 // Leave room for both buses at full gain, including a crossfade between rigs.
 export function match(buffers: AudioBuffer[]) {
-  const measured = buffers.map(level);
+  const measured = buffers.map(audio => level(audio, true));
   const target = Math.min(0.08, ...measured.map(({ rms, peak }) => 0.45 * rms / peak));
   return measured.map(({ audio, rms }) => ({ audio, gain: target / rms }));
 }
 
 export async function compare(dryFile: File, mixFile: File, rigs: Rig[], progress: (message: string) => void) {
-  const input = await decode(dryFile, 30);
-  const mix = await decode(mixFile, 30);
+  const input = await decode(dryFile);
+  const mix = await decode(mixFile);
   const length = Math.min(input.length, mix.length);
   if (length < rate / 2) throw new Error('Choose clips at least half a second long.');
   // NAM has one input. Fold stereo once so the waveform and the capture agree.

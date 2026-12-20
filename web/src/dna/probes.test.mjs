@@ -2,9 +2,61 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { makeProbe, measure, rate, keys } from './probes.ts';
 import { rank } from './rank.ts';
+import { checkCapture } from './capture.ts';
 
 const input = makeProbe();
 const reference = measure(input);
+
+function waveNet(channels) {
+  const layer = {
+    input_size: 1, condition_size: 1, channels, bottleneck: channels,
+    head: { kernel_size: 16, out_channels: 1, bias: true },
+    kernel_sizes: [6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 15, 15, 6, 6, 6, 6, 6, 6, 6],
+    dilations: [1, 3, 7, 17, 41, 101, 239, 1, 3, 7, 17, 41, 101, 239, 1, 13, 1, 3, 7, 17, 41, 101, 239],
+  };
+  return {
+    architecture: 'WaveNet', config: { layers: [layer] },
+    weights: Array(channels === 3 ? 1871 : 12146).fill(0),
+  };
+}
+
+test('both A2 sizes can inherit 48 kHz, but an explicit conflicting rate is rejected', () => {
+  for (const n of [3, 8]) {
+    const shape = waveNet(n);
+    assert.throws(() => checkCapture(JSON.stringify(shape)), /48 kHz/);
+    assert.equal(checkCapture(JSON.stringify({ sample_rate: 48000, ...shape })), 'NAM');
+  }
+  const submodels = [{ max_value: 0.5, model: waveNet(3) }, { max_value: 1, model: waveNet(8) }];
+  const trial = () => checkCapture(JSON.stringify({
+    sample_rate: 48000, architecture: 'SlimmableContainer', config: { submodels },
+  }));
+  assert.equal(trial(), 'NAM');
+  for (const { model } of submodels) {
+    model.sample_rate = 44100;
+    assert.throws(trial, /48 kHz/);
+    model.sample_rate = 48000;
+  }
+  submodels[1].model.config.layers[0].dilations[22] = 4096;
+  assert.throws(trial, /Lite or Full/);
+});
+
+test('a matching weight count cannot hide a different history or channel layout', () => {
+  for (const change of [
+    layer => { layer.dilations[0] = 4096; },
+    layer => { layer.kernel_sizes[14] = 16; },
+    layer => { layer.head.kernel_size = 32; },
+    layer => { layer.head.out_channels = 2; },
+    layer => { layer.channels = 3; },
+    layer => { layer.bottleneck = 3; },
+    layer => { layer.condition_size = 2; },
+    layer => { layer.input_size = 2; },
+    (_, layers) => layers.push(layers[0]),
+  ]) {
+    const model = { sample_rate: 48000, ...waveNet(8) };
+    change(model.config.layers[0], model.config.layers);
+    assert.throws(() => checkCapture(JSON.stringify(model)), /Lite or Full/);
+  }
+});
 
 function near(actual, expected) {
   assert.ok(Math.abs(actual - expected) < 0.001, `${actual} ≠ ${expected}`);

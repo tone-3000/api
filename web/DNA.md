@@ -28,6 +28,8 @@ Steady tones use a 200 ms window starting 160 ms after onset. The distortion est
 
 ## Limits and checks
 
-Use standard 48 kHz A2 Lite or Full captures, up to 4 MiB each and 16 results per list. The engine selects Full on the standard two-size container. One model runs at a time. Cancel drops pending results, though an in-flight download or render may finish in the background.
+Use standard 48 kHz A2 Lite or Full captures, up to 4 MiB each and 16 results per list. The engine selects Full on the standard two-size container. A tier can inherit 48 kHz from its container. The loader checks both tiers for the expected single-layer layout, channel counts, output head, kernels and dilations because changing the history length can let one note affect the next. One model runs at a time. Cancel drops pending results, though an in-flight download or render may finish in the background.
 
 Run `node --test src/dna/probes.test.mjs` with Node 22.18+ and `npm run build` from `web`. To check the browser path, load local files twice and confirm repeats are skipped. Mix valid and malformed files, try a capture missing calibration in both modes, pin and unpin a result, and check that the exported order matches the filtered list.
+
+To check the calibrated path, use a capture with a declared +15 dBu input. Compare its four exported values at +12 dBu with a separate offline render of the same model with calibration and normalization off. Scale the input samples from `makeProbe()` by `10 ** (-3 / 20)` before rendering and call `measure()` on the result. Both paths should agree to within 0.0001 dB.

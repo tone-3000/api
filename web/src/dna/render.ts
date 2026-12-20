@@ -1,4 +1,5 @@
 import { NamEngine } from 'neural-amp-modeler-wasm';
+import { checkCapture } from './capture';
 import { makeProbe, measure, rate } from './probes';
 
 export type Result = ReturnType<typeof measure> & {
@@ -10,19 +11,7 @@ export type Result = ReturnType<typeof measure> & {
 const probe = makeProbe();
 
 async function render(json: string, calibrate: boolean) {
-  const model = JSON.parse(json);
-  if (model?.sample_rate !== rate) throw new Error('Choose a 48 kHz A2 model.');
-  const full = model.architecture === 'SlimmableContainer'
-    ? model.config?.submodels?.at(-1)?.model
-    : model;
-  // Only the two A2 sizes have been characterized with this probe spacing.
-  const layer = full?.config?.layers?.[0];
-  if (full?.architecture !== 'WaveNet' || !Array.isArray(full.weights)
-    || !full.weights.every(Number.isFinite)
-    || !(layer?.channels === 3 && full.weights.length === 1871
-      || layer?.channels === 8 && full.weights.length === 12146)) {
-    throw new Error('Choose a standard A2 Lite or Full capture.');
-  }
+  const sourceType = checkCapture(json);
 
   const context = new OfflineAudioContext(1, probe.length, rate);
   const engine = await NamEngine.attach(context, { assetBaseUrl: '/engine/' });
@@ -30,6 +19,7 @@ async function render(json: string, calibrate: boolean) {
   try {
     await node.setNormalize(false);
     const info = await node.loadModel(json);
+    if (info.sampleRate != null && info.sampleRate !== rate) throw new Error('Choose a 48 kHz A2 model.');
     if (calibrate) {
       if (!Number.isFinite(info.inputLevelDbu)) throw new Error('No input calibration. Try the digital comparison.');
       await node.setCalibration(12);
@@ -40,8 +30,6 @@ async function render(json: string, calibrate: boolean) {
     source.connect(node).connect(context.destination);
     source.start();
     const rendered = await context.startRendering();
-    const gear = model.metadata?.gear_type;
-    const sourceType = typeof gear === 'string' ? gear.slice(0, 40).replace(/_/g, ' ') : 'NAM';
     return { ...measure(rendered.getChannelData(0)), source: sourceType };
   } finally {
     node.disconnect();

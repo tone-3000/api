@@ -40,7 +40,7 @@ export interface CatalogOptions extends AuthorizeOptions {
   /** Underscore-separated gear filter, e.g. `amp_amp-cab`. */
   gears?: string;
   format?: Format | `${Format}`;
-  /** Omit for the legacy A1 + Custom default (excludes A2). */
+  /** Defaults to A2. */
   architecture?: ArchitectureParam;
   /** Only show tones with at least one calibrated model. */
   calibrated?: boolean;
@@ -382,8 +382,8 @@ export class T3KClient {
   }
 
   /**
-   * List a tone's models, in tone-page order. Omitting `architecture` returns
-   * A1 + Custom only — pass `2` (or `Architecture.A2`) to get A2 models.
+   * List a tone's models in tone-page order. Use the same architecture as
+   * getTone so the list matches the model count.
    */
   listModels(toneId: number | string, params?: ListModelsParams): Promise<PaginatedResponse<Model>> {
     const qs = pageQuery(params);

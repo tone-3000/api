@@ -41,7 +41,8 @@ then previews them. Catalog options (`gears`, `format`, `architecture`, `calibra
 GET /api/v1/oauth/authorize?prompt=select_tone&gears=amp-cab&format=nam&architecture=2&preview=true
   → redirect_uri?code=…&state=…&tone_id=…
   → POST /api/v1/oauth/token
-  → GET /api/v1/tones/{id} + GET /api/v1/models?tone_id={id}
+  → GET /api/v1/tones/{id}?architecture=2
+  → GET /api/v1/models?tone_id={id}&architecture=2
 ```
 
 ### Beacon Inc — Load Tone flow
@@ -67,6 +68,17 @@ downloaded), trending and latest feeds, filtered search, makes, tags and creator
 detail with favorites and zip downloads, and a profile. A persistent "Browse" button
 opens the Select flow alongside it. The account is connected with the standard flow (no
 `prompt`).
+
+Choose the [catalog endpoint](https://www.tone3000.com/api) before adding filters.
+
+| Goal | Request | What to expect |
+| --- | --- | --- |
+| Trending pedals | `GET /api/v1/tones/trending?gear=pedal` | Up to 10 results. Use one `gear` or omit it for all gear types. |
+| New releases | `GET /api/v1/tones/latest` | Up to 10 results across the catalog, with no filters. |
+| Filtered search | `GET /api/v1/tones/search?gears=amp_pedal&format=nam&architecture=2` | Paginated results if your account has search access. Use plural `gears`. |
+
+Trending and Latest have no next page. Filtering either response locally can hide
+items in that feed but cannot find matches elsewhere in the catalog.
 
 The web example also includes a **LAN-relay** demo (dev server only) for headless
 hardware that has no browser. See [`web/README.md`](./web/README.md).
@@ -108,9 +120,10 @@ These apply to every platform.
    usually skips sign-in.
 6. **Download models with your Bearer token.** `model_url` requires the
    `Authorization` header.
-7. **Pass `architecture` explicitly.** Omitting it returns the legacy A1 + Custom set,
-   which excludes A2. The examples request A2 (`architecture=2`); pass whatever your
-   engine loads.
+7. **Use the same NAM architecture throughout.** The [API](https://www.tone3000.com/api)
+   defaults to A2. Choose `1`, `2` or `custom` to match your engine. Pass it to Select,
+   tone detail and the model list separately. A different filter on the last request
+   can leave you with an empty list even when the tone shows a model count.
 8. **Watch for deprecations.** Deprecated params (`platform`, the `full-rig` and `ir`
    gear values) still work, but responses flag them in an `X-Tone3000-Deprecations`
    header. Every client logs it.

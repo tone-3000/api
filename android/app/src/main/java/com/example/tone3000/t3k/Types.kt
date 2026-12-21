@@ -51,7 +51,7 @@ enum class Format(val value: String, val label: String) {
     }
 }
 
-/** NAM model architecture. Omitting `architecture` falls back to A1 + Custom. */
+/** NAM model architecture. The API defaults to A2. */
 enum class Architecture(val value: String, val label: String) {
     A1("1", "A1"),
     A2("2", "A2"),

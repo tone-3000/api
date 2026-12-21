@@ -64,7 +64,7 @@ enum Format: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-/// NAM model architecture. Omitting `architecture` falls back to A1 + Custom.
+/// NAM model architecture. The API defaults to A2.
 enum Architecture: String, Codable {
     case a1 = "1"
     case a2 = "2"

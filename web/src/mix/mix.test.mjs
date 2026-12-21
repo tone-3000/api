@@ -202,7 +202,7 @@ test('a cancelled render cannot start decoding or publish progress', async () =>
   await assert.rejects(compare(null, null, [], () => assert.fail(), AbortSignal.abort()), { name: 'AbortError' });
 });
 
-test('preflight rejects a broken final entry before voting, with one disposable test node', async t => {
+function mockPreflight(t, loadModel) {
   const previous = { window: globalThis.window, offline: globalThis.OfflineAudioContext };
   globalThis.window = globalThis;
   globalThis.OfflineAudioContext = class {};
@@ -210,25 +210,47 @@ test('preflight rejects a broken final entry before voting, with one disposable 
     globalThis.window = previous.window;
     globalThis.OfflineAudioContext = previous.offline;
   });
-  let created = 0, disposed = 0;
+  const calls = { created: 0, disposed: 0 };
   t.mock.method(NamEngine, 'attach', async () => ({
     async createNode() {
-      created++;
+      calls.created++;
       return {
-        async loadModel(text) { return { sampleRate: Number(text) }; },
+        loadModel,
         async setNormalize() {},
-        async dispose() { disposed++; },
+        async dispose() { calls.disposed++; },
         disconnect() {},
         port: { close() {} },
       };
     },
   }));
+  return calls;
+}
+
+test('preflight rejects a broken final entry before voting, with one disposable test node', async t => {
+  const calls = mockPreflight(t, async text => ({ sampleRate: Number(text) }));
   const good = Array.from({ length: 31 }, (_, i) => new File(['48000'], i + '.nam'));
   for (const bad of [new File(['{'], 'broken.mix.json'), new File(['44100'], 'wrong-rate.nam')]) {
     await assert.rejects(checkArena([...good, bad], () => {}, new AbortController().signal), /Rig 32/);
   }
-  assert.equal(created, 2);
-  assert.equal(disposed, created);
+  assert.deepEqual(calls, { created: 2, disposed: 2 });
+});
+
+test('each rig gets its own minute and a stalled model can be cancelled', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const controller = new AbortController();
+  const calls = mockPreflight(t, async text => {
+    if (text === 'cancel') controller.abort();
+    else t.mock.timers.tick(Number(text));
+    if (text !== '2000') return new Promise(() => {});
+    return { sampleRate: 48000 };
+  });
+  const good = Array.from({ length: 64 }, (_, i) => new File(['2000'], i + '.nam'));
+  await checkArena(good, () => {}, controller.signal);
+  const slow = new File(['60000'], 'slow.nam');
+  await assert.rejects(checkArena([good[0], slow], () => {}, controller.signal), /Checking rig 2 \(slow.nam\) took too long/);
+  const cancelled = new File(['cancel'], 'cancel.nam');
+  await assert.rejects(checkArena([cancelled, good[0]], () => {}, controller.signal), { name: 'AbortError' });
+  assert.deepEqual(calls, { created: 3, disposed: 3 });
 });
 
 test('a MIDI footswitch steps once per CC press on each channel and ignores releases', () => {

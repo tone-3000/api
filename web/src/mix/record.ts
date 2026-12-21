@@ -13,14 +13,11 @@ async function recording(samples: Float32Array, sampleRate: number) {
   let audio = new AudioBuffer({ numberOfChannels: 1, sampleRate, length: samples.length });
   audio.getChannelData(0).set(samples);
   level(audio);
-  // Capture at the browser's native rate. Convert only once, after releasing the input.
+  // Use the WAV decoder's filtered resampler. Playing a buffer at a different
+  // rate can roll off treble or fold ultrasonic input back into the DI.
   if (sampleRate !== rate) {
-    const render = new OfflineAudioContext(1, Math.round(samples.length * rate / sampleRate), rate);
-    const input = render.createBufferSource();
-    input.buffer = audio;
-    input.connect(render.destination);
-    input.start();
-    audio = await render.startRendering();
+    const decoder = new OfflineAudioContext(1, 1, rate);
+    audio = await decoder.decodeAudioData(await makeWav(audio, 1).arrayBuffer());
   }
   return new File([makeWav(audio, 1)], 'Recorded DI (' + audio.duration.toFixed(1) + ' s).wav', { type: 'audio/wav' });
 }

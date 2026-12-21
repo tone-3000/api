@@ -38,23 +38,33 @@ async function decode(file: File, impulse = false) {
 }
 
 type LoadModel = (file: File, reuse?: NamNode) => Promise<NamNode>;
+type EngineTask<T> = (load: LoadModel, startTimeout: (message: string) => void) => Promise<T>;
 
-async function withEngine<T>(ctx: OfflineAudioContext, signal: AbortSignal, task: (load: LoadModel) => Promise<T>) {
+async function withEngine<T>(ctx: OfflineAudioContext, signal: AbortSignal, task: EngineTask<T>) {
   signal.throwIfAborted();
   const nodes: NamNode[] = [];
   let ended = false;
   let timer: number | undefined;
   let fail: (error: Error) => void;
-  const failure = new Promise<never>((_, reject) => {
-    fail = reject;
-    timer = window.setTimeout(() => reject(new Error('Rendering took too long. Try a shorter clip.')), 60000);
-  });
+  const failure = new Promise<never>((_, reject) => { fail = reject; });
+
+  function assertRunning() {
+    signal.throwIfAborted();
+    if (ended) throw new Error('The audio engine has stopped.');
+  }
+
+  function startTimeout(message: string) {
+    assertRunning();
+    clearTimeout(timer);
+    timer = window.setTimeout(() => fail(new Error(message)), 60000);
+  }
 
   async function run() {
+    startTimeout('Loading the audio engine took too long.');
     const engine = await NamEngine.attach(ctx, { assetBaseUrl: '/engine/' });
-    signal.throwIfAborted();
+    assertRunning();
     return task(async (file, reuse) => {
-      signal.throwIfAborted();
+      assertRunning();
       checkStage(file, 'nam');
       const node = reuse ?? await engine.createNode();
       if (ended) {
@@ -64,16 +74,16 @@ async function withEngine<T>(ctx: OfflineAudioContext, signal: AbortSignal, task
       if (!reuse) nodes.push(node);
       node.onprocessorerror = () => fail(new Error('The audio engine stopped while loading ' + file.name));
       const model = await file.text();
-      signal.throwIfAborted();
+      assertRunning();
       const info = await node.loadModel(model).catch(() => {
         throw new Error('Could not load ' + file.name + '. Choose a supported 48 kHz NAM capture.');
       });
       if (info.sampleRate && info.sampleRate !== rate) throw new Error('Replace ' + file.name + ' with a 48 kHz capture.');
-      signal.throwIfAborted();
+      assertRunning();
       await node.setNormalize(false);
-      signal.throwIfAborted();
+      assertRunning();
       return node;
-    });
+    }, startTimeout);
   }
 
   const cancel = () => fail(signal.reason);
@@ -91,10 +101,10 @@ async function withEngine<T>(ctx: OfflineAudioContext, signal: AbortSignal, task
 // Try every stage before asking for a single vote. One reusable worklet loads
 // the models in sequence without retaining decoded rigs or rendering loops.
 export async function checkArena(entries: File[], progress: (message: string) => void, signal: AbortSignal) {
-  await withEngine(new OfflineAudioContext(1, 1, rate), signal, async load => {
+  await withEngine(new OfflineAudioContext(1, 1, rate), signal, async (load, startTimeout) => {
     let node: NamNode | undefined;
     for (const [i, entry] of entries.entries()) {
-      signal.throwIfAborted();
+      startTimeout('Checking rig ' + (i + 1) + ' (' + entry.name + ') took too long.');
       progress('Checking rig ' + (i + 1) + ' of ' + entries.length + '…');
       try {
         const rig: Rig = await openEntry(entry);
@@ -118,7 +128,8 @@ async function render(rig: Rig, dry: AudioBuffer, length: number, signal: AbortS
   const ir = rig.cab && await decode(rig.cab, true);
   const lead = Math.round(0.5 * rate) + (ir?.length ?? 0);
   const ctx = new OfflineAudioContext(ir?.numberOfChannels ?? 1, length + lead, rate);
-  return withEngine(ctx, signal, async load => {
+  return withEngine(ctx, signal, async (load, startTimeout) => {
+    startTimeout('Rendering took too long. Try a shorter clip.');
     const input = ctx.createBufferSource();
     input.buffer = dry;
     input.loop = true;

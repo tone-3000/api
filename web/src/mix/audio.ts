@@ -1,4 +1,5 @@
 import { NamEngine, type NamNode } from 'neural-amp-modeler-wasm';
+import { openEntry, shuffled } from './arena.ts';
 import { checkStage, constantPcm, rate, type Rig } from './files.ts';
 
 const retiring = new WeakSet<NamNode>();
@@ -38,9 +39,10 @@ async function decode(file: File, impulse = false) {
 
 // Render before playback, so even a pair of expensive models never runs on the
 // listener's audio thread. Prime from the end of the loop to include cab tails.
-async function render(rig: Rig, dry: AudioBuffer, length: number) {
+async function render(rig: Rig, dry: AudioBuffer, length: number, signal: AbortSignal) {
   if (rig.cab) checkStage(rig.cab, 'ir');
   const ir = rig.cab && await decode(rig.cab, true);
+  signal.throwIfAborted();
   const lead = Math.round(0.5 * rate) + (ir?.length ?? 0);
   const ctx = new OfflineAudioContext(ir?.numberOfChannels ?? 1, length + lead, rate);
   const nodes: NamNode[] = [];
@@ -54,6 +56,7 @@ async function render(rig: Rig, dry: AudioBuffer, length: number) {
 
   async function run() {
     const engine = await NamEngine.attach(ctx, { assetBaseUrl: '/engine/' });
+    signal.throwIfAborted();
     const input = ctx.createBufferSource();
     input.buffer = dry;
     input.loop = true;
@@ -69,11 +72,15 @@ async function render(rig: Rig, dry: AudioBuffer, length: number) {
       }
       nodes.push(node);
       node.onprocessorerror = () => fail(new Error('The audio engine stopped while loading ' + file.name));
-      const info = await node.loadModel(await file.text()).catch(() => {
+      const model = await file.text();
+      signal.throwIfAborted();
+      const info = await node.loadModel(model).catch(() => {
         throw new Error('Could not load ' + file.name + '. Choose a supported 48 kHz NAM capture.');
       });
       if (info.sampleRate && info.sampleRate !== rate) throw new Error('Replace ' + file.name + ' with a 48 kHz capture.');
+      signal.throwIfAborted();
       await node.setNormalize(false);
+      signal.throwIfAborted();
       tail.connect(node);
       tail = node;
     }
@@ -86,13 +93,18 @@ async function render(rig: Rig, dry: AudioBuffer, length: number) {
     }
     tail.connect(ctx.destination);
     input.start(0, ((length - lead % length) % length) / rate);
-    return excerpt(await ctx.startRendering(), length, lead);
+    const result = await ctx.startRendering();
+    signal.throwIfAborted();
+    return excerpt(result, length, lead);
   }
 
+  const cancel = () => fail(signal.reason);
+  signal.addEventListener('abort', cancel);
   try {
     return await Promise.race([run(), failure]);
   } finally {
     ended = true;
+    signal.removeEventListener('abort', cancel);
     clearTimeout(timer);
     nodes.forEach(disposeOfflineNode);
   }
@@ -135,10 +147,14 @@ export function match(buffers: AudioBuffer[]) {
   return measured.map(({ audio, rms }) => ({ audio, gain: target / rms }));
 }
 
-export async function compare(dryFile: File, mixFile: File, rigs: Rig[], progress: (message: string) => void) {
+export async function compare(dryFile: File, mixFile: File | undefined, entries: (Rig | File)[],
+  progress: (message: string) => void, signal: AbortSignal) {
+  signal.throwIfAborted();
   const input = await decode(dryFile);
-  const mix = await decode(mixFile);
-  const length = Math.min(input.length, mix.length);
+  signal.throwIfAborted();
+  const mix = mixFile && await decode(mixFile);
+  signal.throwIfAborted();
+  const length = mix ? Math.min(input.length, mix.length) : input.length;
   if (length < rate / 2) throw new Error('Choose clips at least half a second long.');
   // NAM has one input. Fold stereo once so the waveform and the capture agree.
   const dry = new AudioBuffer({ numberOfChannels: 1, length, sampleRate: rate });
@@ -148,20 +164,20 @@ export async function compare(dryFile: File, mixFile: File, rigs: Rig[], progres
     for (let i = 0; i < length; i++) mono[i] += channel[i] / input.numberOfChannels;
   }
   level(dry);
-  const backing = excerpt(mix, length);
-  level(backing);
-  const clips = [];
-  for (const rig of rigs) {
-    progress('Rendering rig ' + (clips.length + 1) + ' of ' + rigs.length + '…');
-    clips.push(await render(rig, dry, length));
+  const backing = mix && excerpt(mix, length);
+  if (backing) level(backing);
+  const clips = [], rigs = [];
+  for (const entry of entries) {
+    signal.throwIfAborted();
+    progress('Rendering rig ' + (clips.length + 1) + ' of ' + entries.length + '…');
+    const rig = entry instanceof File ? await openEntry(entry) : entry;
+    signal.throwIfAborted();
+    clips.push(await render(rig, dry, length, signal));
+    rigs.push(rig);
   }
-  const matched = match([backing, ...clips]);
-  const choices = rigs.map((rig, i) => ({ rig, ...matched[i + 1] }));
-  for (let i = choices.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [choices[i], choices[j]] = [choices[j], choices[i]];
-  }
-  return { choices, backing: matched[0], dry };
+  const matched = match(backing ? [...clips, backing] : clips);
+  const choices = rigs.map((rig, i) => ({ rig, index: i, ...matched[i] }));
+  return { choices: shuffled(choices), backing: backing && matched[clips.length], dry };
 }
 
 export type Comparison = Awaited<ReturnType<typeof compare>>;
@@ -171,7 +187,8 @@ export type Comparison = Awaited<ReturnType<typeof compare>>;
 export function player(session: Comparison, selected: number, mix: number) {
   const context = new AudioContext({ sampleRate: rate });
   const start = context.currentTime + 0.03;
-  const taps = [...session.choices, session.backing].map(({ audio, gain }, i) => {
+  const buses = session.backing ? [...session.choices, session.backing] : session.choices;
+  const taps = buses.map(({ audio, gain }, i) => {
     const src = context.createBufferSource();
     src.buffer = audio;
     src.loop = true;

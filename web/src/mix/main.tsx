@@ -1,7 +1,9 @@
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import logo from '../assets/t3k.svg';
 import { compare, player, type Comparison } from './audio';
+import { advance, checkEntries, draw, heatLabel, maxEntries, pedal, type Round } from './arena';
+import { record } from './record';
 import { checkStage, files, makeWav, readRig, saveRig, type Rig } from './files';
 import './style.css';
 
@@ -44,13 +46,54 @@ function Picker({ label, accept, value, optional, onChange }: PickerProps) {
   );
 }
 
-function Setup({ start }: { start: (session: Comparison) => void }) {
+function Setup() {
   const [dry, setDry] = useState<File>();
   const [mix, setMix] = useState<File>();
+  const [recorder, setRecorder] = useState<ReturnType<typeof record>>();
+  const [seconds, setSeconds] = useState<number>();
   const [rigs, setRigs] = useState<Partial<Rig>[]>([{}, {}]);
+  const [arena, setArena] = useState(false);
+  const [entries, setEntries] = useState<File[]>([]);
+  const [round, setRound] = useState<Round>();
+  const [session, setSession] = useState<Comparison>();
+  const [midi, setMidi] = useState<MIDIAccess>();
+  const [rendering, setRendering] = useState<AbortController>();
+  const [level, setLevel] = useState(70);
+  const [solo, setSolo] = useState(false);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
-  const ready = dry && mix && rigs.every(rig => rig.first);
+  const ready = dry && !recorder && (arena ? entries.length >= 2 : rigs.every(rig => rig.first));
+
+  useEffect(() => () => rendering?.abort(), [rendering]);
+  useEffect(() => () => recorder?.cancel(), [recorder]);
+
+  function startRecording() {
+    setSeconds(undefined);
+    setError('');
+    setRecorder(record(setSeconds, (file, reason) => {
+      setRecorder(undefined);
+      if (reason) setError(errorMessage(reason));
+      if (file) setDry(file);
+    }));
+  }
+
+  function edit() {
+    setSession(undefined);
+    setRound(undefined);
+    setMidi(undefined);
+    setLevel(70);
+    setSolo(false);
+  }
+
+  function chooseEntries(files: File[]) {
+    try {
+      checkEntries(files);
+      setEntries(files);
+      setError('');
+    } catch (reason) {
+      setError(errorMessage(reason));
+    }
+  }
 
   function change(index: number, patch: Partial<Rig>, replace = false) {
     setError('');
@@ -71,48 +114,94 @@ function Setup({ start }: { start: (session: Comparison) => void }) {
       setBusy('');
     }
   }
-  async function run() {
-    if (!dry || !mix || !ready || busy) return;
+  async function run(next?: Round) {
+    if (!dry || !ready || busy) return;
+    const controller = new AbortController();
+    setRendering(controller);
+    setSession(undefined);
+    setRound(next);
     setError('');
     setBusy('Reading recordings…');
     try {
-      start(await compare(dry, mix, rigs as Rig[], setBusy));
+      const heat = next ? next.heats[next.winners.length] : rigs as Rig[];
+      const result = await compare(dry, mix, heat, setBusy, controller.signal);
+      if (!controller.signal.aborted) setSession(result);
     } catch (reason) {
-      setError(errorMessage(reason));
+      edit();
+      if (!controller.signal.aborted) setError(errorMessage(reason));
     } finally {
+      setRendering(undefined);
       setBusy('');
     }
   }
 
+  if (session) return <Listen session={session} edit={edit} level={level} solo={solo} setLevel={setLevel} setSolo={setSolo}
+    round={round} next={run} midi={midi} setMidi={setMidi} />;
+
+  if (rendering) return (
+    <section>
+      <h2>{round ? heatLabel(round) : 'Blind comparison'}</h2>
+      <p role="status">{busy}</p>
+      <button onClick={() => rendering.abort()}>Cancel</button>
+    </section>
+  );
+
   return (
     <section>
-      <p className="lead">Compare up to four rigs on the same take. The player shuffles the rigs and matches their output levels.</p>
-      <fieldset disabled={!!busy}>
-        <h2>Recordings</h2>
-        <p>Use WAV clips from the same start point, up to 30 seconds. The shorter clip sets the loop.</p>
+      <p className="lead">Compare rigs on the same take. The player shuffles the rigs and matches their output levels.</p>
+      <h2>Recordings</h2>
+      <p>Record a riff or choose a dry WAV. For a backing track, use the same start point. The shorter clip sets the loop.</p>
+      <div className="recorder">
+        {recorder ? <>
+          <span role="status">{seconds === undefined ? 'Waiting for input…' : 'Recording · ' + seconds.toFixed(1) + ' s'}</span>
+          <button disabled={seconds === undefined} onClick={recorder.stop}>Stop and use</button>
+          <button onClick={recorder.cancel}>Cancel</button>
+        </> : <>
+          <button disabled={!!busy} onClick={startRecording}>Record DI</button>
+          <span>Default audio input · 30 s max · No monitoring</span>
+        </>}
+      </div>
+      <fieldset disabled={!!busy || !!recorder}>
         <div className="tracks">
           <Picker label="Dry guitar or bass" accept=".wav" value={dry} onChange={file => { setError(''); setDry(file); }} />
-          <Picker label="Backing without your part" accept=".wav" value={mix} onChange={file => { setError(''); setMix(file); }} />
+          <Picker label="Backing without your part" optional accept=".wav" value={mix} onChange={file => { setError(''); setMix(file); }} />
         </div>
-        <h2>Signal chains</h2>
-        <p>Start with a 48 kHz NAM capture or reopen a .mix.json rig. Add a second capture or a cabinet if needed.</p>
-        {rigs.map((rig, index) => (
-          <fieldset className="rig" key={index} aria-label={'Rig ' + (index + 1)}>
-            <span className="num">{index + 1}</span>
-            <Picker label="First capture" accept=".nam,.mix.json" value={rig.first}
-              onChange={file => pick(index, 'first', file)} />
-            <Picker label="Second capture" accept=".nam" optional value={rig.second}
-              onChange={file => pick(index, 'second', file)} />
-            <Picker label="Cabinet IR" accept=".wav" optional value={rig.cab}
-              onChange={file => pick(index, 'cab', file)} />
-            {rigs.length > 2 && <button className="remove" aria-label={'Remove rig ' + (index + 1)}
-              onClick={() => setRigs(rigs.filter((_, i) => i !== index))}>×</button>}
-          </fieldset>
-        ))}
+        <div className="modes" role="group" aria-label="Comparison mode">
+          <button aria-pressed={!arena} onClick={() => { setArena(false); setError(''); }}>Signal chains</button>
+          <button aria-pressed={arena} onClick={() => { setArena(true); setError(''); }}>Tone Arena</button>
+        </div>
+        {arena ? <>
+          <p>Pick one favorite per group of up to four. Winners meet in the next round. Only the final winner is revealed.</p>
+          <div className="picker">
+            <label>
+              <span>Choose 2 to {maxEntries} files together · 48 kHz NAM or .mix.json</span>
+              <strong>{entries.length ? entries.length + ' rigs selected · Replace files' : '+ Choose rigs'}</strong>
+              <input aria-label="Arena rigs" type="file" multiple accept=".nam,.mix.json" onChange={event => {
+                if (event.target.files?.length) chooseEntries(Array.from(event.target.files));
+                event.target.value = '';
+              }} />
+            </label>
+          </div>
+        </> : <>
+          <p>Start with a 48 kHz NAM capture or reopen a .mix.json rig. Add a second capture or a cabinet if needed.</p>
+          {rigs.map((rig, index) => (
+            <fieldset className="rig" key={index} aria-label={'Rig ' + (index + 1)}>
+              <span className="num">{index + 1}</span>
+              <Picker label="First capture" accept=".nam,.mix.json" value={rig.first}
+                onChange={file => pick(index, 'first', file)} />
+              <Picker label="Second capture" accept=".nam" optional value={rig.second}
+                onChange={file => pick(index, 'second', file)} />
+              <Picker label="Cabinet IR" accept=".wav" optional value={rig.cab}
+                onChange={file => pick(index, 'cab', file)} />
+              {rigs.length > 2 && <button className="remove" aria-label={'Remove rig ' + (index + 1)}
+                onClick={() => setRigs(rigs.filter((_, i) => i !== index))}>×</button>}
+            </fieldset>
+          ))}
+        </>}
         <div className="actions">
-          {rigs.length < 4 && <button onClick={() => setRigs([...rigs, {}])}>+ Add rig</button>}
-          <button className="primary" onClick={run} disabled={!ready} aria-live="polite">
-            {busy || 'Start blind comparison →'}
+          {!arena && rigs.length < 4 && <button onClick={() => setRigs([...rigs, {}])}>+ Add rig</button>}
+          <button className="primary" onClick={() => run(arena ? draw(entries) : undefined)} disabled={!ready} aria-live="polite">
+            {busy || (arena ? 'Start Tone Arena →' : 'Start blind comparison →')}
           </button>
         </div>
       </fieldset>
@@ -141,12 +230,101 @@ const Waveform = memo(function Waveform({ clip }: { clip: AudioBuffer }) {
   );
 });
 
-function Listen({ session, edit }: { session: Comparison; edit: () => void }) {
+type MidiProps = { midi?: MIDIAccess; setMidi: (access?: MIDIAccess) => void };
+
+function Switches({ move, midi, setMidi }: MidiProps & { move: (step: number) => void }) {
+  const [message, setMessage] = useState('');
+  const [pending, setPending] = useState(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    function key(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.repeat || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey ||
+          event.target instanceof HTMLInputElement) return;
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+      event.preventDefault();
+      move(event.key === 'ArrowLeft' ? -1 : 1);
+    }
+    window.addEventListener('keydown', key);
+    return () => {
+      mounted.current = false;
+      window.removeEventListener('keydown', key);
+    };
+  }, [move]);
+
+  useEffect(() => {
+    if (!midi) return;
+    const listeners = new Map<MIDIInput, (event: MIDIMessageEvent) => void>();
+    function detach(input: MIDIInput) {
+      input.removeEventListener('midimessage', listeners.get(input)!);
+      listeners.delete(input);
+      void input.close();
+    }
+    function sync() {
+      for (const input of listeners.keys()) {
+        if (input.state === 'disconnected') detach(input);
+      }
+      midi?.inputs.forEach(input => {
+        if (listeners.has(input) || input.state !== 'connected') return;
+        const step = pedal();
+        const receive = (event: MIDIMessageEvent) => {
+          if (!event.data) return;
+          const direction = step(event.data);
+          if (direction && !document.hidden) move(direction);
+        };
+        listeners.set(input, receive);
+        input.addEventListener('midimessage', receive);
+      });
+      setMessage(listeners.size ? 'Previous / next · CC 80 / 81, notes 60 / 62 or programs 0 / 1' : 'Waiting for a MIDI input…');
+    }
+    midi.addEventListener('statechange', sync);
+    sync();
+    return () => {
+      midi.removeEventListener('statechange', sync);
+      listeners.forEach((_, input) => detach(input));
+    };
+  }, [midi, move]);
+
+  async function toggleMidi() {
+    setMessage('');
+    if (midi) return setMidi();
+    setPending(true);
+    try {
+      const access = await navigator.requestMIDIAccess();
+      if (mounted.current) setMidi(access);
+    } catch {
+      setMessage('MIDI unavailable. Use the arrow keys or buttons.');
+    } finally {
+      setPending(false);
+    }
+  }
+  return <>
+    <div className="switches">
+      <button onClick={() => move(-1)} title="Left arrow">← Previous</button>
+      <button onClick={() => move(1)} title="Right arrow">Next →</button>
+      {'requestMIDIAccess' in navigator && <button aria-pressed={!!midi} disabled={pending} onClick={toggleMidi}>
+        {midi ? 'Disable MIDI' : 'Enable MIDI'}
+      </button>}
+    </div>
+    {message && <p role="status">{message}</p>}
+  </>;
+}
+
+type ListenProps = MidiProps & {
+  session: Comparison;
+  level: number;
+  solo: boolean;
+  setLevel: (level: number) => void;
+  setSolo: (solo: boolean) => void;
+  edit: () => void;
+  round?: Round;
+  next: (round: Round) => void;
+};
+
+function Listen({ session, edit, round, next, midi, setMidi, level, solo, setLevel, setSolo }: ListenProps) {
   const [active, setActive] = useState(0);
   const [revealed, setRevealed] = useState(false);
   const [playing, setPlaying] = useState(false);
-  const [level, setLevel] = useState(70);
-  const [solo, setSolo] = useState(false);
   const [error, setError] = useState('');
   const transport = useRef<ReturnType<typeof player> | null>(null);
   const cursor = useRef<HTMLDivElement>(null);
@@ -154,6 +332,10 @@ function Listen({ session, edit }: { session: Comparison; edit: () => void }) {
   const letter = 'ABCD'[active];
   const winner = session.choices[active];
   const mix = solo ? 0 : level / 100;
+  const count = session.choices.length;
+  const move = useCallback((step: number) => setActive(i => (i + step + count) % count), [count]);
+  const final = round?.heats.length === 1;
+  const won = final && revealed;
 
   useEffect(() => {
     playButton.current?.focus();
@@ -198,34 +380,37 @@ function Listen({ session, edit }: { session: Comparison; edit: () => void }) {
 
   return (
     <section>
-      <p className="lead">Switch rigs without restarting the loop. Reveal the names when you have a favorite.</p>
+      <p className="lead">{won ? 'Your Tone Arena winner' :
+        'Use the arrow keys or buttons to switch rigs without restarting the loop.'}</p>
       <div className="transport">
         <div className="bar">
           <button className="play" ref={playButton} onClick={toggle}>{playing ? 'Ⅱ  Pause' : '▶  Play'}</button>
           <span>{session.dry.duration.toFixed(2)} s loop</span>
-          <div className="segments">
+          {session.backing && <div className="segments">
             <button aria-pressed={!solo} onClick={() => setSolo(false)}>In mix</button>
             <button aria-pressed={solo} onClick={() => setSolo(true)}>Solo</button>
-          </div>
+          </div>}
         </div>
         <div className="wave"><Waveform clip={session.dry} /><div className="cursor" ref={cursor} /></div>
-        <label className="slider">Backing level
+        {session.backing && <label className="slider">Backing level
           <input type="range" min="0" max="100" disabled={solo} value={level}
             onChange={event => setLevel(Number(event.target.value))} />
           <span>{solo ? 'Muted' : level + '%'}</span>
-        </label>
+        </label>}
       </div>
       <div className="heading">
-        <h2>{revealed ? 'Choose a rig' : 'Blind comparison'}</h2><span>RMS matched</span>
+        <h2>{round ? (won ? 'Winner · Rig ' + letter : heatLabel(round)) :
+          revealed ? 'Choose a rig' : 'Blind comparison'}</h2><span>RMS matched</span>
       </div>
       <div className="choices">
-        {session.choices.map(({ rig }, i) => (
+        {session.choices.map(({ rig }, i) => won && i !== active ? null : (
           <button key={i} aria-pressed={i === active} onClick={() => setActive(i)}>
             <b>{'ABCD'[i]}</b>
             <span>{revealed ? files(rig).map(f => f.name).join(' → ') : 'Rig ' + 'ABCD'[i]}</span>
           </button>
         ))}
       </div>
+      {!won && <Switches move={move} midi={midi} setMidi={setMidi} />}
       <div className="actions">
         <button onClick={edit}>← Edit rigs</button>
         {revealed ? <>
@@ -234,7 +419,13 @@ function Listen({ session, edit }: { session: Comparison; edit: () => void }) {
             try { download(await saveRig(winner.rig, winner.gain), 'Rig-' + letter + '.mix.json'); }
             catch (reason) { setError(errorMessage(reason)); }
           }}>Save rig {letter}</button>
-        </> : <button className="primary" onClick={() => setRevealed(true)}>Reveal rigs</button>}
+        </> : round && !final ?
+          <button className="primary" onClick={() => next(advance(round, winner.index))}>
+            Advance rig {letter} →
+          </button> :
+          <button className="primary" onClick={() => setRevealed(true)}>
+            {final ? 'Pick rig ' + letter + ' and reveal' : 'Reveal rigs'}
+          </button>}
       </div>
       {revealed && <p>Saved rigs include copies of the model and IR files. Keep them private unless you have permission to share.</p>}
       {error && <p role="alert">{error}</p>}
@@ -243,14 +434,12 @@ function Listen({ session, edit }: { session: Comparison; edit: () => void }) {
 }
 
 export default function App() {
-  const [session, setSession] = useState<Comparison>();
   return (
     <>
       <header><a href="/"><img src={logo} alt="TONE3000 API examples" /></a><span>Local audio only</span></header>
       <main>
         <h1>Find my tone in the mix</h1>
-        <div hidden={!!session}><Setup start={setSession} /></div>
-        {session && <Listen session={session} edit={() => setSession(undefined)} />}
+        <Setup />
       </main>
     </>
   );

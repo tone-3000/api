@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { disposeOfflineNode, level, match } from './audio.ts';
+import { runInNewContext } from 'node:vm';
+import { compare, disposeOfflineNode, level, match } from './audio.ts';
+import { advance, checkEntries, draw, heatLabel, maxEntries, openEntry, pedal } from './arena.ts';
 import { constantPcm, makeWav, readRig, saveRig } from './files.ts';
 
 function audio(...channels) {
@@ -10,6 +13,46 @@ function audio(...channels) {
     getChannelData: c => data[c],
   };
 }
+
+function inputWorklet() {
+  const messages = [];
+  let processor;
+  runInNewContext(readFileSync(new URL('../../public/mix-input.js', import.meta.url), 'utf8'), {
+    sampleRate: 48000,
+    Float32Array,
+    AudioWorkletProcessor: class {
+      port = { postMessage: value => messages.push(value) };
+    },
+    registerProcessor(name, Processor) {
+      assert.equal(name, 'mix-input');
+      processor = new Processor();
+    },
+  });
+  return { processor, messages };
+}
+
+test('recording flushes the actual mono samples once, including a partial block', () => {
+  const { processor, messages } = inputWorklet();
+  processor.process([[]]);
+  const block = Float32Array.of(0.5, 0, -0.5);
+  processor.process([[block]]);
+  processor.port.onmessage();
+  processor.port.onmessage();
+  assert.equal(processor.process([[block]]), false);
+  assert.deepEqual(messages.filter(value => typeof value !== 'number'), [block]);
+});
+
+test('the recorder stops at 30 seconds even if the UI never asks it to stop', () => {
+  const { processor, messages } = inputWorklet();
+  const block = new Float32Array(512).fill(0.25);
+  for (let i = 0; i < 2812; i++) assert.equal(processor.process([[block]]), true);
+  assert.equal(processor.process([[block]]), false);
+  const output = messages.at(-1);
+  assert.equal(output.length, 30 * 48000);
+  assert.equal(output.at(-1), 0.25);
+  processor.port.onmessage();
+  assert.equal(messages.at(-1), output);
+});
 
 test('worklet ports close once on reply, failure or timeout, including a late reply', async () => {
   const stub = () => {
@@ -105,6 +148,61 @@ const rig = {
   second: new File(['second'], 'second.nam'),
   cab: new File([Uint8Array.of(0, 255, 13, 10)], 'cab.wav'),
 };
+
+test('every arena size has balanced heats, no byes and one winner from each heat', () => {
+  for (let size = 2; size <= maxEntries; size++) {
+    let pool = Array.from({ length: size }, (_, i) => new File(['nam'], i + '.nam'));
+    checkEntries(pool);
+    let round = draw(pool);
+    for (let number = 1; number <= 3; number++) {
+      assert.equal(round.number, number);
+      assert.deepEqual(new Set(round.heats.flat()), new Set(pool));
+      assert.equal(round.heats.flat().length, pool.length);
+      const { heats } = round;
+      assert.ok(heats.every(heat => heat.length >= 2 && heat.length <= 4));
+      if (heats.length === 1) break;
+      pool = [];
+      for (const [i, heat] of heats.entries()) {
+        assert.equal(heatLabel(round), 'Round ' + number + ' · Heat ' + (i + 1) + ' of ' + heats.length);
+        const winner = heat.at(-1);
+        pool.push(winner);
+        round = advance(round, heat.length - 1);
+      }
+    }
+    assert.equal(heatLabel(round), 'Final');
+  }
+});
+
+test('arena bounds the selection and only opens saved models when needed', async () => {
+  const saved = new File([await saveRig(rig, 1)], 'saved.mix.json');
+  const bad = new File(['broken'], 'bad.mix.json');
+  checkEntries([rig.first, saved, bad]);
+  assert.throws(() => checkEntries([saved]), /between/);
+  assert.throws(() => checkEntries(Array(maxEntries + 1).fill(saved)), /between/);
+  assert.throws(() => checkEntries([saved, rig.cab]), /NAM/);
+  assert.throws(() => checkEntries([saved, { name: saved.name, size: 19 * 1024 * 1024 }]), /18 MiB/);
+  assert.equal((await openEntry(rig.first)).first, rig.first);
+  assert.equal((await openEntry(saved)).cab.name, rig.cab.name);
+  await assert.rejects(openEntry(bad), /valid/);
+});
+
+test('a cancelled render cannot start decoding or publish progress', async () => {
+  await assert.rejects(compare(null, null, [], () => assert.fail(), AbortSignal.abort()), { name: 'AbortError' });
+});
+
+test('a MIDI footswitch steps once per CC press on each channel and ignores releases', () => {
+  const step = pedal();
+  assert.deepEqual([127, 92, 0, 62, 64].map(value => step([0xb0, 81, value])), [1, 0, 0, 0, 1]);
+  assert.equal(step([0xbf, 81, 127]), 1);
+  assert.equal(step([0xb0, 80, 127]), -1);
+  assert.equal(step([0x92, 60, 127]), -1);
+  assert.equal(step([0x90, 62, 1]), 1);
+  assert.equal(step([0xc3, 0]), -1);
+  assert.equal(step([0xc3, 1]), 1);
+  for (const msg of [[0xb0, 7, 120], [0xb0, 80], [0x90, 60, 0], [0x80, 62, 127], [0xf8]]) {
+    assert.equal(step(msg), 0);
+  }
+});
 
 test('reopening a rig keeps original stage bytes, order and names', async () => {
   for (const chain of [{ first: rig.first }, { first: rig.first, cab: rig.cab }, rig]) {

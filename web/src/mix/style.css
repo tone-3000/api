@@ -52,6 +52,28 @@ button.primary { background: #2058d2; color: white; border-color: transparent; p
 button.primary:hover:enabled { background: #1642aa; }
 .tracks, .rig, .choices { display: grid; gap: 14px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .tracks { margin: 0 0 32px; }
+.recorder { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
+.recorder span { color: #526178; font-size: 14px; font-variant-numeric: tabular-nums; }
+.recorder [role="status"] { color: #ab2525; font-weight: 600; }
+.recorder button:first-child::before {
+  content: '';
+  display: inline-block;
+  margin-right: 8px;
+  border-radius: 50%;
+  background: #c52a2a;
+  width: 10px;
+  height: 10px;
+}
+.modes, .switches { display: flex; gap: 8px; flex-wrap: wrap; }
+.modes { margin-bottom: 12px; }
+.switches { margin: 12px 0; }
+.switches button:last-child:nth-child(3) { margin-left: auto; }
+.modes [aria-pressed=true], .switches [aria-pressed=true] {
+  background: #e6eeff;
+  border-color: #2058d2;
+  color: #123b8f;
+}
+.choices button:only-child { grid-column: 1 / -1; }
 .rig { grid-template-columns: 26px repeat(3, minmax(0, 1fr)); margin: 12px 0; align-items: center; }
 .rig:has(.remove) { grid-template-columns: 26px repeat(3, minmax(0, 1fr)) auto; }
 .num { font-weight: 650; color: #526178; text-align: center; font-variant-numeric: tabular-nums; }
@@ -98,6 +120,7 @@ button.primary:hover:enabled { background: #1642aa; }
   .picker label strong { margin-top: 1px; }
   .transport { padding: 16px; }
   .bar, .actions { gap: 8px; }
+  .switches button { padding-inline: 9px; font-size: 14px; flex: auto; }
   .bar { flex-wrap: wrap; font-size: 13px; }
   .play { min-width: 80px; padding-inline: 10px; }
   .segments button { padding-inline: 11px; }

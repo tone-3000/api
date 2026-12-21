@@ -60,16 +60,18 @@ type PickerProps = {
 function Picker({ label, accept, value, optional, icon, onChange }: PickerProps) {
   const id = useId();
   const prompt = accept === '.nam,.mix.json' ? 'NAM or rig' : accept.slice(1).toUpperCase();
+  const action = (optional && !icon ? 'Add ' : 'Choose ') + prompt;
   return (
     <div className="picker">
-      <label className={optional && !value ? 'optional' : undefined} title={value ? 'Replace ' + value.name : undefined}>
+      <label className={optional && !value ? 'optional' : undefined}>
         {icon && <Icon name={icon} />}
         <span className="field-name">{label}{optional && <small>Optional</small>}</span>
         <strong id={id}>{value ? value.name : <>
           {!icon && <Icon name={optional ? 'plus' : 'upload'} />}
-          {optional && !icon ? 'Add ' : 'Choose '}{prompt}
+          {action}
         </>}</strong>
-        <input type="file" accept={accept} aria-label={optional ? label + ' (optional)' : label} aria-describedby={id} onChange={event => {
+        <input type="file" accept={accept} title={value ? 'Replace ' + value.name : action}
+          aria-label={optional ? label + ' (optional)' : label} aria-describedby={id} onChange={event => {
           const file = event.target.files?.[0];
           if (file) onChange(file);
           event.target.value = '';
@@ -81,6 +83,7 @@ function Picker({ label, accept, value, optional, icon, onChange }: PickerProps)
 }
 
 function ArenaPicker({ entries, choose }: { entries: File[]; choose: (files: File[]) => void }) {
+  const action = entries.length ? 'Replace files' : 'Choose files';
   return (
     <label className="arena-picker">
       <Icon name={entries.length ? 'check' : 'upload'} />
@@ -90,8 +93,9 @@ function ArenaPicker({ entries, choose }: { entries: File[]; choose: (files: Fil
           ? entries.slice(0, 4).map(file => file.name).join(', ') + (entries.length > 4 ? ' and ' + (entries.length - 4) + ' more' : '')
           : '48 kHz NAM captures or saved .mix.json rigs'}
       </span>
-      <b>{entries.length ? 'Replace files' : 'Choose files'}</b>
-      <input aria-label="Arena rigs" aria-describedby="arena-count" type="file" multiple accept=".nam,.mix.json" onChange={event => {
+      <b>{action}</b>
+      <input aria-label={action + ' for Arena rigs'} title={action} aria-describedby="arena-count"
+        type="file" multiple accept=".nam,.mix.json" onChange={event => {
         if (event.target.files?.length) choose(Array.from(event.target.files));
         event.target.value = '';
       }} />

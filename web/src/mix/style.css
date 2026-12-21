@@ -138,6 +138,7 @@ small { font: inherit; margin-left: 7px; color: var(--text-2); font-size: 12px; 
 .modes button {
   min-height: 56px;
   color: var(--text-2);
+  background: transparent;
   padding: 12px 6px;
   margin-bottom: -1px;
   border: 0;

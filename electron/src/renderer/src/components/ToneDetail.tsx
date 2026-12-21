@@ -90,13 +90,13 @@ export function ToneDetail({ tone, onBack, onChange }: Props) {
 
       {tone.makes.length > 0 && (
         <div className="tone-detail-tags">
-          {tone.makes.map((m) => <span key={m.id} className="badge">{m.name}</span>)}
+          {tone.makes.map((m, i) => <span key={m.id ?? `label-${i}`} className="badge">{m.name}</span>)}
         </div>
       )}
 
       {tone.tags.length > 0 && (
         <div className="tone-detail-tags">
-          {tone.tags.map((t) => <span key={t.id} className="badge">#{t.name}</span>)}
+          {tone.tags.map((t, i) => <span key={t.id ?? `label-${i}`} className="badge">#{t.name}</span>)}
         </div>
       )}
 

@@ -126,24 +126,27 @@ export interface PublicUser {
   url: string;
 }
 
+/** A search result can embed makes and tags by name alone. */
 export interface Make {
-  id: number;
+  id?: number;
   name: string;
 }
 
 export interface Tag {
-  id: number;
+  id?: number;
   name: string;
 }
 
 /** A make with its public tone count, returned by GET /api/v1/makes. */
 export interface PublicMake extends Make {
+  id: number;
   tones_count: number;
   url: string;
 }
 
 /** A tag with its public tone count, returned by GET /api/v1/tags. */
 export interface PublicTag extends Tag {
+  id: number;
   tones_count: number;
   url: string;
 }

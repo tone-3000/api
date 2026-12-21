@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import logo from '../assets/t3k.svg';
-import { compare, player, type Comparison } from './audio';
+import { checkArena, compare, player, type Comparison } from './audio';
 import { advance, checkEntries, draw, heatLabel, maxEntries, pedal, type Round } from './arena';
 import { record } from './record';
 import { checkStage, files, makeWav, readRig, saveRig, type Rig } from './files';
@@ -121,8 +121,15 @@ function Setup() {
     setSession(undefined);
     setRound(next);
     setError('');
-    setBusy('Reading recordings…');
+    setBusy(arena && !next ? 'Checking rigs…' : 'Reading recordings…');
     try {
+      if (arena && !next) {
+        await checkArena(entries, setBusy, controller.signal);
+        controller.signal.throwIfAborted();
+        next = draw(entries);
+        setRound(next);
+        setBusy('Reading recordings…');
+      }
       const heat = next ? next.heats[next.winners.length] : rigs as Rig[];
       const result = await compare(dry, mix, heat, setBusy, controller.signal);
       if (!controller.signal.aborted) setSession(result);
@@ -140,7 +147,7 @@ function Setup() {
 
   if (rendering) return (
     <section>
-      <h2>{round ? heatLabel(round) : 'Blind comparison'}</h2>
+      <h2>{round ? heatLabel(round) : arena ? 'Tone Arena' : 'Blind comparison'}</h2>
       <p role="status">{busy}</p>
       <button onClick={() => rendering.abort()}>Cancel</button>
     </section>
@@ -158,7 +165,7 @@ function Setup() {
           <button onClick={recorder.cancel}>Cancel</button>
         </> : <>
           <button disabled={!!busy} onClick={startRecording}>Record DI</button>
-          <span>Default audio input · 30 s max · No monitoring</span>
+          <span>Default device, input 1 · 30 s max · No monitoring</span>
         </>}
       </div>
       <fieldset disabled={!!busy || !!recorder}>
@@ -200,7 +207,7 @@ function Setup() {
         </>}
         <div className="actions">
           {!arena && rigs.length < 4 && <button onClick={() => setRigs([...rigs, {}])}>+ Add rig</button>}
-          <button className="primary" onClick={() => run(arena ? draw(entries) : undefined)} disabled={!ready} aria-live="polite">
+          <button className="primary" onClick={() => run()} disabled={!ready} aria-live="polite">
             {busy || (arena ? 'Start Tone Arena →' : 'Start blind comparison →')}
           </button>
         </div>

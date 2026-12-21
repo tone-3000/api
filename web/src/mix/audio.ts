@@ -37,14 +37,10 @@ async function decode(file: File, impulse = false) {
   return buffer;
 }
 
-// Render before playback, so even a pair of expensive models never runs on the
-// listener's audio thread. Prime from the end of the loop to include cab tails.
-async function render(rig: Rig, dry: AudioBuffer, length: number, signal: AbortSignal) {
-  if (rig.cab) checkStage(rig.cab, 'ir');
-  const ir = rig.cab && await decode(rig.cab, true);
+type LoadModel = (file: File, reuse?: NamNode) => Promise<NamNode>;
+
+async function withEngine<T>(ctx: OfflineAudioContext, signal: AbortSignal, task: (load: LoadModel) => Promise<T>) {
   signal.throwIfAborted();
-  const lead = Math.round(0.5 * rate) + (ir?.length ?? 0);
-  const ctx = new OfflineAudioContext(ir?.numberOfChannels ?? 1, length + lead, rate);
   const nodes: NamNode[] = [];
   let ended = false;
   let timer: number | undefined;
@@ -57,20 +53,15 @@ async function render(rig: Rig, dry: AudioBuffer, length: number, signal: AbortS
   async function run() {
     const engine = await NamEngine.attach(ctx, { assetBaseUrl: '/engine/' });
     signal.throwIfAborted();
-    const input = ctx.createBufferSource();
-    input.buffer = dry;
-    input.loop = true;
-    input.loopEnd = length / rate;
-    let tail: AudioNode = input;
-    for (const file of [rig.first, rig.second]) {
-      if (!file) continue;
+    return task(async (file, reuse) => {
+      signal.throwIfAborted();
       checkStage(file, 'nam');
-      const node = await engine.createNode();
+      const node = reuse ?? await engine.createNode();
       if (ended) {
         disposeOfflineNode(node);
         throw new Error('The render has ended.');
       }
-      nodes.push(node);
+      if (!reuse) nodes.push(node);
       node.onprocessorerror = () => fail(new Error('The audio engine stopped while loading ' + file.name));
       const model = await file.text();
       signal.throwIfAborted();
@@ -81,6 +72,61 @@ async function render(rig: Rig, dry: AudioBuffer, length: number, signal: AbortS
       signal.throwIfAborted();
       await node.setNormalize(false);
       signal.throwIfAborted();
+      return node;
+    });
+  }
+
+  const cancel = () => fail(signal.reason);
+  signal.addEventListener('abort', cancel);
+  try {
+    return await Promise.race([run(), failure]);
+  } finally {
+    ended = true;
+    signal.removeEventListener('abort', cancel);
+    clearTimeout(timer);
+    nodes.forEach(disposeOfflineNode);
+  }
+}
+
+// Try every stage before asking for a single vote. One reusable worklet loads
+// the models in sequence without retaining decoded rigs or rendering loops.
+export async function checkArena(entries: File[], progress: (message: string) => void, signal: AbortSignal) {
+  await withEngine(new OfflineAudioContext(1, 1, rate), signal, async load => {
+    let node: NamNode | undefined;
+    for (const [i, entry] of entries.entries()) {
+      signal.throwIfAborted();
+      progress('Checking rig ' + (i + 1) + ' of ' + entries.length + '…');
+      try {
+        const rig: Rig = await openEntry(entry);
+        node = await load(rig.first, node);
+        if (rig.second) await load(rig.second, node);
+        if (rig.cab) await decode(rig.cab, true);
+      } catch (reason) {
+        if (reason instanceof Error && !signal.aborted) {
+          throw new Error('Rig ' + (i + 1) + ' (' + entry.name + '). ' + reason.message);
+        }
+        throw reason;
+      }
+    }
+  });
+}
+
+// Render before playback, so even a pair of expensive models never runs on the
+// listener's audio thread. Prime from the end of the loop to include cab tails.
+async function render(rig: Rig, dry: AudioBuffer, length: number, signal: AbortSignal) {
+  if (rig.cab) checkStage(rig.cab, 'ir');
+  const ir = rig.cab && await decode(rig.cab, true);
+  const lead = Math.round(0.5 * rate) + (ir?.length ?? 0);
+  const ctx = new OfflineAudioContext(ir?.numberOfChannels ?? 1, length + lead, rate);
+  return withEngine(ctx, signal, async load => {
+    const input = ctx.createBufferSource();
+    input.buffer = dry;
+    input.loop = true;
+    input.loopEnd = length / rate;
+    let tail: AudioNode = input;
+    for (const file of [rig.first, rig.second]) {
+      if (!file) continue;
+      const node = await load(file);
       tail.connect(node);
       tail = node;
     }
@@ -96,18 +142,7 @@ async function render(rig: Rig, dry: AudioBuffer, length: number, signal: AbortS
     const result = await ctx.startRendering();
     signal.throwIfAborted();
     return excerpt(result, length, lead);
-  }
-
-  const cancel = () => fail(signal.reason);
-  signal.addEventListener('abort', cancel);
-  try {
-    return await Promise.race([run(), failure]);
-  } finally {
-    ended = true;
-    signal.removeEventListener('abort', cancel);
-    clearTimeout(timer);
-    nodes.forEach(disposeOfflineNode);
-  }
+  });
 }
 
 function excerpt(input: AudioBuffer, length: number, start = 0) {

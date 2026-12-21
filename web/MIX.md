@@ -16,7 +16,9 @@ Run `npm ci` and `npm run dev` in `web/`, then open [the comparison page](http:/
 
 ## Record a riff
 
-Set your instrument interface as the browser's default input. Choose **Record DI** and allow microphone access on localhost or HTTPS. Wait for the timer, play a riff and choose **Stop and use**. The page records up to 30 seconds, without routing the input to speakers or playing the backing during capture. It requests mono input with automatic gain, echo cancellation and noise suppression off. Actual input processing depends on your device and browser.
+Connect your instrument to **input 1** and set the interface as the browser's default input. Choose **Record DI** and allow microphone access on localhost or HTTPS. Wait for the timer, play a riff and choose **Stop and use**. The page records up to 30 seconds, without routing the input to speakers or playing the backing during capture.
+
+The recorder requests stereo when available and accepts mono devices. It keeps only the first channel the browser supplies, so an unused second input does not halve the instrument level. It requests automatic gain, echo cancellation and noise suppression off. Actual input processing depends on the device and browser. The recorder uses the browser's default audio context rate and resamples to 48 kHz offline when needed. Imported stereo WAVs still use the average of both channels.
 
 The page uses a local 48 kHz, 24-bit mono WAV as the dry take. It releases the input when you stop or cancel. Cancelling or recording less than half a second keeps the previous take. You can compare the riff on its own or add a backing file. For precise alignment with a backing track, export both clips from the same start point in your recording software.
 
@@ -26,7 +28,9 @@ The page uses a local 48 kHz, 24-bit mono WAV as the dry take. It releases the i
 2. Select **Start Tone Arena**. The player draws groups of two to four at random. Press **Play**, switch between letters and choose **Advance** to send your favorite to the next round. Letters are local to each group.
 3. Keep picking one favorite per group. For example, 32 rigs give eight groups, then two groups, then a final pair. In the final, **Pick and reveal** locks in your winner. Save the winning rig or solo WAV as above.
 
-Only the current group is rendered. The browser keeps file references for the draw, opens saved chains on demand and renders returning winners again. Each group has its own RMS match. Switching within a group keeps the playhead running. Advancing stops playback to prepare the next group. **Cancel** during preparation or **Edit rigs** during playback ends the tournament and keeps the file selection. An in-flight browser decode or offline render may finish in the background. The player discards its result.
+Before the draw the browser opens every saved rig, loads each model in a shared test worklet and decodes each cabinet impulse. This catches broken saves and incompatible models before the first vote. Only the current group is rendered, so errors specific to the sound of the chain, such as a silent output, may still appear during a later round.
+
+The browser keeps file references for the draw, reopens saved chains on demand and renders returning winners again. Each group has its own RMS match. Switching within a group keeps the playhead running. Advancing stops playback to prepare the next group. **Cancel** during preparation or **Edit rigs** during playback ends the tournament and keeps the file selection. An in-flight browser decode or offline render may finish in the background. The player discards its result.
 
 ## Switching by keyboard or pedal
 

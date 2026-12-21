@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { compare, disposeOfflineNode, level, match } from './audio.ts';
+import { NamEngine } from 'neural-amp-modeler-wasm';
+import { checkArena, compare, disposeOfflineNode, level, match } from './audio.ts';
 import { advance, checkEntries, draw, heatLabel, maxEntries, openEntry, pedal } from './arena.ts';
 import { constantPcm, makeWav, readRig, saveRig } from './files.ts';
 
@@ -14,11 +15,11 @@ function audio(...channels) {
   };
 }
 
-function inputWorklet() {
+function inputWorklet(sampleRate = 48000) {
   const messages = [];
   let processor;
   runInNewContext(readFileSync(new URL('../../public/mix-input.js', import.meta.url), 'utf8'), {
-    sampleRate: 48000,
+    sampleRate,
     Float32Array,
     AudioWorkletProcessor: class {
       port = { postMessage: value => messages.push(value) };
@@ -52,6 +53,17 @@ test('the recorder stops at 30 seconds even if the UI never asks it to stop', ()
   assert.equal(output.at(-1), 0.25);
   processor.port.onmessage();
   assert.equal(messages.at(-1), output);
+});
+
+test('a 44.1 kHz recording preserves input 1 and counts seconds at the capture rate', () => {
+  const { processor, messages } = inputWorklet(44100);
+  const left = new Float32Array(4410).fill(0.5);
+  const right = new Float32Array(4410).fill(-0.5);
+  for (let i = 0; i < 10; i++) processor.process([[left, right]]);
+  assert.equal(messages.at(-1), 1);
+  processor.port.onmessage();
+  assert.equal(messages.at(-1).length, 44100);
+  assert.ok(messages.at(-1).every(sample => sample === 0.5));
 });
 
 test('worklet ports close once on reply, failure or timeout, including a late reply', async () => {
@@ -188,6 +200,35 @@ test('arena bounds the selection and only opens saved models when needed', async
 
 test('a cancelled render cannot start decoding or publish progress', async () => {
   await assert.rejects(compare(null, null, [], () => assert.fail(), AbortSignal.abort()), { name: 'AbortError' });
+});
+
+test('preflight rejects a broken final entry before voting, with one disposable test node', async t => {
+  const previous = { window: globalThis.window, offline: globalThis.OfflineAudioContext };
+  globalThis.window = globalThis;
+  globalThis.OfflineAudioContext = class {};
+  t.after(() => {
+    globalThis.window = previous.window;
+    globalThis.OfflineAudioContext = previous.offline;
+  });
+  let created = 0, disposed = 0;
+  t.mock.method(NamEngine, 'attach', async () => ({
+    async createNode() {
+      created++;
+      return {
+        async loadModel(text) { return { sampleRate: Number(text) }; },
+        async setNormalize() {},
+        async dispose() { disposed++; },
+        disconnect() {},
+        port: { close() {} },
+      };
+    },
+  }));
+  const good = Array.from({ length: 31 }, (_, i) => new File(['48000'], i + '.nam'));
+  for (const bad of [new File(['{'], 'broken.mix.json'), new File(['44100'], 'wrong-rate.nam')]) {
+    await assert.rejects(checkArena([...good, bad], () => {}, new AbortController().signal), /Rig 32/);
+  }
+  assert.equal(created, 2);
+  assert.equal(disposed, created);
 });
 
 test('a MIDI footswitch steps once per CC press on each channel and ignores releases', () => {

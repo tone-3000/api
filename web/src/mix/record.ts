@@ -8,11 +8,20 @@ function release(stream: MediaStream) {
   }
 }
 
-function recording(samples: Float32Array) {
-  if (samples.length < rate / 2) throw new Error('Record at least half a second.');
-  const audio = new AudioBuffer({ numberOfChannels: 1, sampleRate: rate, length: samples.length });
+async function recording(samples: Float32Array, sampleRate: number) {
+  if (samples.length < sampleRate / 2) throw new Error('Record at least half a second.');
+  let audio = new AudioBuffer({ numberOfChannels: 1, sampleRate, length: samples.length });
   audio.getChannelData(0).set(samples);
   level(audio);
+  // Capture at the browser's native rate. Convert only once, after releasing the input.
+  if (sampleRate !== rate) {
+    const render = new OfflineAudioContext(1, Math.round(samples.length * rate / sampleRate), rate);
+    const input = render.createBufferSource();
+    input.buffer = audio;
+    input.connect(render.destination);
+    input.start();
+    audio = await render.startRendering();
+  }
   return new File([makeWav(audio, 1)], 'Recorded DI (' + audio.duration.toFixed(1) + ' s).wav', { type: 'audio/wav' });
 }
 
@@ -26,19 +35,26 @@ export function record(progress: (seconds: number) => void, done: (file?: File, 
   let finished = false;
   let stopping = false;
 
-  function finish(file?: File, error?: unknown) {
-    if (finished) return;
-    finished = true;
-    window.removeEventListener('pagehide', cancel);
+  function closeInput() {
     clearTimeout(timer);
     if (stream) release(stream);
+    stream = undefined;
     source?.disconnect();
+    source = undefined;
     if (node) {
       node.port.onmessage = null;
       node.port.close();
       node.onprocessorerror = null;
+      node = undefined;
     }
     void context?.close();
+    context = undefined;
+  }
+  function finish(file?: File, error?: unknown) {
+    if (finished) return;
+    finished = true;
+    window.removeEventListener('pagehide', cancel);
+    closeInput();
     done(file, error);
   }
   function cancel() {
@@ -62,26 +78,29 @@ export function record(progress: (seconds: number) => void, done: (file?: File, 
       throw new Error('Recording needs HTTPS or localhost and a browser with audio input support.');
     }
     const input = await navigator.mediaDevices.getUserMedia({
-      audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      audio: { channelCount: { ideal: 2 }, echoCancellation: false, noiseSuppression: false, autoGainControl: false },
     });
     if (finished) return release(input);
     stream = input;
     for (const track of input.getTracks()) track.onended = failed;
     timer = window.setTimeout(failed, 10000);
-    context = new AudioContext({ sampleRate: rate });
+    context = new AudioContext();
+    const sampleRate = context.sampleRate;
     await Promise.all([context.resume(), context.audioWorklet.addModule('/mix-input.js')]);
     if (finished) return;
     node = new AudioWorkletNode(context, 'mix-input', {
-      numberOfOutputs: 0, channelCount: 1, channelCountMode: 'explicit',
+      // Discrete mono takes input 1 unchanged, even if input 2 is silent or out of phase.
+      numberOfOutputs: 0, channelCount: 1, channelCountMode: 'explicit', channelInterpretation: 'discrete',
     });
     node.onprocessorerror = failed;
-    node.port.onmessage = ({ data }) => {
+    node.port.onmessage = async ({ data }) => {
       if (finished) return;
       if (typeof data === 'number') {
         progress(data);
         return;
       }
-      try { finish(recording(data)); }
+      closeInput();
+      try { finish(await recording(data, sampleRate)); }
       catch (reason) { finish(undefined, reason); }
     };
     source = context.createMediaStreamSource(stream);

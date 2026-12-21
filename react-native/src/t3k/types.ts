@@ -26,8 +26,7 @@ export enum Format {
 }
 
 /**
- * NAM model architecture. Omitting the `architecture` query param falls back
- * to A1 + Custom (the legacy default, which excludes A2).
+ * NAM model architecture. The API defaults to A2.
  */
 export enum Architecture {
   A1 = '1',

@@ -201,8 +201,7 @@ namespace t3k
         bool calibrated = false;
         bool preview = false;       // show preview players in the catalog
         juce::String locale;        // e.g. "en", "es"
-        /// NAM architecture the catalog should offer. Always A2 in the demos:
-        /// omitting it falls back to A1 + Custom, which excludes A2.
+        /// NAM architecture the catalog should offer. All demos request A2.
         int architecture = 2;
 
         juce::StringPairArray toAuthorizeParams() const;

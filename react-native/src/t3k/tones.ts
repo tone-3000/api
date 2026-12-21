@@ -7,8 +7,7 @@ import { Architecture, Format, Gear, type Model, type Tone } from './types';
 export type ToneWithModels = Tone & { models: Model[] };
 
 /**
- * Every demo request asks for A2 NAM captures. Omitting `architecture` would
- * return the legacy A1 + Custom set instead. The filter doesn't affect IRs.
+ * Every demo request asks for A2 NAM captures. The filter doesn't affect IRs.
  */
 export const DEMO_ARCHITECTURE = Architecture.A2;
 

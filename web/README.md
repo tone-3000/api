@@ -4,6 +4,9 @@ The three demo apps as a browser app, plus a LAN-relay demo for headless hardwar
 preview player uses [`neural-amp-modeler-wasm`](https://www.npmjs.com/package/neural-amp-modeler-wasm)
 (an AudioWorklet build of NeuralAmpModelerCore).
 
+For a local audition without a key, open [Find my tone in the mix](http://localhost:3001/mix.html).
+[Tone Arena](MIX.md) compares up to 64 captures or saved rigs on a riff you record or load, with an optional backing track.
+
 ## Run it
 
 ```bash

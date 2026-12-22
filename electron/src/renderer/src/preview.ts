@@ -72,26 +72,27 @@ async function buildRig(context: AudioContext): Promise<Rig> {
   return { context, amp, cab, guitar };
 }
 
-function disposeRig({ context, guitar }: Rig): void {
+// The element outlives its closed context: stop it and let go of the download.
+function releaseGuitar({ guitar }: Rig): void {
   guitar.pause();
   guitar.removeAttribute('src');
   guitar.load();
-  // Closed already, if the rig was dropped while it was still being built.
-  void context.close().catch(() => {});
 }
 
 // The end of a rig: replaced, failed or unable to start. The context is closed
 // right away, because the build may never settle.
 function dropRig(dropped: OpenRig): void {
   if (rig === dropped) rig = null;
-  void dropped.ready.then(disposeRig, () => {});
+  void dropped.ready.then(releaseGuitar, () => {});
   void dropped.context.close().catch(() => {});
 }
 
 // Built on the first play, which is a user gesture, as browsers require. There
-// is only ever one; a context's rate is fixed, so another rate replaces it.
+// is only ever one; a context's rate is fixed, so another rate replaces it. One
+// that isn't running is replaced too: it may never be let to start, and an
+// older load's deadline may still close it.
 function getRig(rate: number): OpenRig {
-  if (rig?.rate === rate) return rig;
+  if (rig?.rate === rate && rig.context.state === 'running') return rig;
 
   const context = createContext(rate);
   if (rig) dropRig(rig);
@@ -147,7 +148,7 @@ function trainedRate(nam: string): number {
 const rates = new Map<string, number>();
 
 /** Put `source` into a rig at its model's rate; `null` if superseded on the way. */
-async function load(source: PreviewSource, superseded: () => boolean): Promise<Rig | null> {
+async function load(source: PreviewSource, superseded: () => boolean, opened: OpenRig): Promise<Rig | null> {
   // An IR is heard behind the stock amp; any other source is the amp model.
   const [file, stockAmp] = await Promise.all([
     fileOf(source),
@@ -158,7 +159,8 @@ async function load(source: PreviewSource, superseded: () => boolean): Promise<R
 
   const rate = trainedRate(nam);
   rates.set(source.id, rate);
-  const r = await startRig(getRig(rate));
+  // The rig its click opened will do; only another rate needs another one.
+  const r = await startRig(rate === opened.rate ? opened : getRig(rate));
   const ir =
     source.kind === 'ir'
       ? await r.context.decodeAudioData(await file.arrayBuffer())
@@ -216,11 +218,12 @@ export async function togglePreview(source: PreviewSource): Promise<void> {
     // The previous preview is quiet while this one loads. Only the newest
     // request touches the shared element from here on.
     silence();
-    // Until its file says otherwise, an unseen model takes the rig that is there.
+    // Until its file says otherwise, an unseen model takes the present rate.
     // Started before anything is awaited, to be inside the click.
-    await startRig(getRig(rates.get(source.id) ?? rig?.rate ?? DEFAULT_RATE));
+    const opened = getRig(rates.get(source.id) ?? rig?.rate ?? DEFAULT_RATE);
+    await startRig(opened);
     if (superseded()) return;
-    const r = await load(source, superseded);
+    const r = await load(source, superseded, opened);
     if (!r) return;
     r.guitar.currentTime = 0;
     await r.guitar.play();

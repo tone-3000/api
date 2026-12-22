@@ -41,7 +41,7 @@ interface Rig {
   guitar: HTMLAudioElement;
 }
 
-let rig: { rate: number; ready: Promise<Rig> } | null = null;
+let rig: { rate: number; context: AudioContext; ready: Promise<Rig> } | null = null;
 
 function createContext(sampleRate: number): AudioContext {
   try {
@@ -80,7 +80,7 @@ function getRig(rate: number): Promise<Rig> {
 
   const context = createContext(rate);
   void rig?.ready.then(disposeRig, () => {});
-  const next = { rate, ready: buildRig(context) };
+  const next = { rate, context, ready: buildRig(context) };
   rig = next;
   next.ready.catch(() => {
     void context.close();
@@ -156,10 +156,15 @@ export function previewState(id: string): PreviewState {
   return current?.id === id ? current.state : 'idle';
 }
 
+// Safe while the rig is still being built, and if that fails.
+function silence(): void {
+  void rig?.ready.then(({ guitar }) => guitar.pause(), () => {});
+}
+
 /** Stop whatever is playing. */
 export function stopPreview(): void {
   setCurrent(null);
-  void rig?.ready.then(({ guitar }) => guitar.pause());
+  silence();
 }
 
 /** Play `source`, or stop it if it is the one playing. Rejects if it fails to load. */
@@ -171,16 +176,22 @@ export async function togglePreview(source: PreviewSource): Promise<void> {
   // A later toggle or a stop supersedes this one while it loads.
   const superseded = () => current !== request;
   try {
-    // Opened before anything else, to be inside the click; also silences the
-    // previous preview while this one loads.
-    (await getRig(rates.get(source.id) ?? DEFAULT_RATE)).guitar.pause();
+    // The previous preview is quiet while this one loads. Only the newest
+    // request touches the shared element from here on.
+    silence();
+    // Until its file says otherwise, an unseen model takes the rig that is there.
+    const ready = getRig(rates.get(source.id) ?? rig?.rate ?? DEFAULT_RATE);
+    // Inside the click: browsers may only let a suspended context start from one.
+    void rig?.context.resume().catch(() => {});
+    await ready;
+    if (superseded()) return;
     const r = await load(source, superseded);
     if (!r) return;
     await r.context.resume();
     if (superseded()) return;
     r.guitar.currentTime = 0;
     await r.guitar.play();
-    if (superseded()) return r.guitar.pause();
+    if (superseded()) return;
     setCurrent({ id: source.id, state: 'playing' });
   } catch (e) {
     // A superseded load can fail just because it was replaced; only report the current one.

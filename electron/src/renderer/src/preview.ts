@@ -41,7 +41,13 @@ interface Rig {
   guitar: HTMLAudioElement;
 }
 
-let rig: { rate: number; context: AudioContext; ready: Promise<Rig> } | null = null;
+interface OpenRig {
+  rate: number;
+  context: AudioContext;
+  ready: Promise<Rig>;
+}
+
+let rig: OpenRig | null = null;
 
 function createContext(sampleRate: number): AudioContext {
   try {
@@ -70,23 +76,47 @@ function disposeRig({ context, guitar }: Rig): void {
   guitar.pause();
   guitar.removeAttribute('src');
   guitar.load();
-  void context.close();
+  // Closed already, if the rig was dropped while it was still being built.
+  void context.close().catch(() => {});
+}
+
+// The end of a rig: replaced, failed or unable to start. The context is closed
+// right away, because the build may never settle.
+function dropRig(dropped: OpenRig): void {
+  if (rig === dropped) rig = null;
+  void dropped.ready.then(disposeRig, () => {});
+  void dropped.context.close().catch(() => {});
 }
 
 // Built on the first play, which is a user gesture, as browsers require. There
 // is only ever one; a context's rate is fixed, so another rate replaces it.
-function getRig(rate: number): Promise<Rig> {
-  if (rig?.rate === rate) return rig.ready;
+function getRig(rate: number): OpenRig {
+  if (rig?.rate === rate) return rig;
 
   const context = createContext(rate);
-  void rig?.ready.then(disposeRig, () => {});
+  if (rig) dropRig(rig);
   const next = { rate, context, ready: buildRig(context) };
   rig = next;
-  next.ready.catch(() => {
-    void context.close();
-    if (rig === next) rig = null;
+  next.ready.catch(() => dropRig(next));
+  return next;
+}
+
+// Resumes the rig and waits until it is built. A browser may not let a context
+// made after the click start: resume() then stays pending, and the engine may
+// never answer. If the context still isn't running after a while, drop the rig;
+// the next click makes one inside the click, at the model's now known rate.
+function startRig(opened: OpenRig): Promise<Rig> {
+  return new Promise((resolve, reject) => {
+    const deadline = setTimeout(() => {
+      // Running but still building is only a slow download.
+      if (opened.context.state === 'running') return;
+      dropRig(opened);
+      reject(new Error('The browser did not start audio'));
+    }, 5000);
+    Promise.all([opened.ready, opened.context.resume()])
+      .then(([built]) => resolve(built), reject)
+      .finally(() => clearTimeout(deadline));
   });
-  return next.ready;
 }
 
 const files = new Map<string, Promise<Blob>>();
@@ -102,8 +132,15 @@ function fileOf(source: PreviewSource): Promise<Blob> {
 
 /** The rate a `.nam` file says it was trained at; one that doesn't say is 48 kHz. */
 function trainedRate(nam: string): number {
-  const { sample_rate: rate } = JSON.parse(nam) as { sample_rate?: unknown };
-  return typeof rate === 'number' && rate > 0 ? rate : DEFAULT_RATE;
+  try {
+    // Read as the engine reads it: past a BOM, up to the first NUL.
+    const text = nam.replace(/^\uFEFF/, '').split('\0', 1)[0];
+    const { sample_rate: rate } = JSON.parse(text) as { sample_rate?: unknown };
+    if (typeof rate === 'number' && rate > 0) return rate;
+  } catch {
+    // Not a model: loadModel rejects it and says why.
+  }
+  return DEFAULT_RATE;
 }
 
 // Known after a model's first load, so later plays open its rig inside the click.
@@ -121,7 +158,7 @@ async function load(source: PreviewSource, superseded: () => boolean): Promise<R
 
   const rate = trainedRate(nam);
   rates.set(source.id, rate);
-  const r = await getRig(rate);
+  const r = await startRig(getRig(rate));
   const ir =
     source.kind === 'ir'
       ? await r.context.decodeAudioData(await file.arrayBuffer())
@@ -180,15 +217,11 @@ export async function togglePreview(source: PreviewSource): Promise<void> {
     // request touches the shared element from here on.
     silence();
     // Until its file says otherwise, an unseen model takes the rig that is there.
-    const ready = getRig(rates.get(source.id) ?? rig?.rate ?? DEFAULT_RATE);
-    // Inside the click: browsers may only let a suspended context start from one.
-    void rig?.context.resume().catch(() => {});
-    await ready;
+    // Started before anything is awaited, to be inside the click.
+    await startRig(getRig(rates.get(source.id) ?? rig?.rate ?? DEFAULT_RATE));
     if (superseded()) return;
     const r = await load(source, superseded);
     if (!r) return;
-    await r.context.resume();
-    if (superseded()) return;
     r.guitar.currentTime = 0;
     await r.guitar.play();
     if (superseded()) return;

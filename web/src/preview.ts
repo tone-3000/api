@@ -25,6 +25,11 @@ export type PreviewState = 'idle' | 'loading' | 'playing';
 // The AudioWorklet and wasm binary, copied into public/ by scripts/copy-engine.mjs.
 const ENGINE_ASSETS = { assetBaseUrl: '/engine/' };
 
+// The engine doesn't resample: a model runs at the AudioContext's rate, so that
+// has to be the rate it was trained at, whatever the output device runs at (the
+// browser converts on the way out). The stock amp and most captures are 48 kHz.
+const DEFAULT_RATE = 48000;
+
 const DEMO_INPUT = inputs[0];
 const STOCK_AMP = models[0];
 const STOCK_CAB = irs[0];
@@ -36,26 +41,52 @@ interface Rig {
   guitar: HTMLAudioElement;
 }
 
-let rig: Promise<Rig> | null = null;
+let rig: { rate: number; ready: Promise<Rig> } | null = null;
 
-// Built on the first play, which is a user gesture, as browsers require.
-function getRig(): Promise<Rig> {
-  rig ??= (async () => {
-    const context = new AudioContext();
-    const engine = await NamEngine.attach(context, ENGINE_ASSETS);
-    const amp = await engine.createNode();
-    const cab = new IrNode(context);
-    const chain = new Chain(context, [amp, cab]);
-    chain.output.connect(context.destination);
+function createContext(sampleRate: number): AudioContext {
+  try {
+    return new AudioContext({ sampleRate });
+  } catch {
+    // The browser can't run at this rate, so use the device's.
+    return new AudioContext();
+  }
+}
 
-    const guitar = new Audio(DEMO_INPUT.url);
-    guitar.crossOrigin = 'anonymous';
-    guitar.loop = true;
-    context.createMediaElementSource(guitar).connect(chain.input);
-    return { context, amp, cab, guitar };
-  })();
-  rig.catch(() => (rig = null));
-  return rig;
+async function buildRig(context: AudioContext): Promise<Rig> {
+  const engine = await NamEngine.attach(context, ENGINE_ASSETS);
+  const amp = await engine.createNode();
+  const cab = new IrNode(context);
+  const chain = new Chain(context, [amp, cab]);
+  chain.output.connect(context.destination);
+
+  const guitar = new Audio(DEMO_INPUT.url);
+  guitar.crossOrigin = 'anonymous';
+  guitar.loop = true;
+  context.createMediaElementSource(guitar).connect(chain.input);
+  return { context, amp, cab, guitar };
+}
+
+function disposeRig({ context, guitar }: Rig): void {
+  guitar.pause();
+  guitar.removeAttribute('src');
+  guitar.load();
+  void context.close();
+}
+
+// Built on the first play, which is a user gesture, as browsers require. There
+// is only ever one; a context's rate is fixed, so another rate replaces it.
+function getRig(rate: number): Promise<Rig> {
+  if (rig?.rate === rate) return rig.ready;
+
+  const context = createContext(rate);
+  void rig?.ready.then(disposeRig, () => {});
+  const next = { rate, ready: buildRig(context) };
+  rig = next;
+  next.ready.catch(() => {
+    void context.close();
+    if (rig === next) rig = null;
+  });
+  return next.ready;
 }
 
 const files = new Map<string, Promise<Blob>>();
@@ -69,23 +100,41 @@ function fileOf(source: PreviewSource): Promise<Blob> {
   return file;
 }
 
-async function loadInto({ context, amp, cab }: Rig, source: PreviewSource): Promise<void> {
-  const file = await fileOf(source);
-  if (source.kind === 'ir') {
-    const [nam, ir] = await Promise.all([
-      fetchModel(STOCK_AMP.url),
-      file.arrayBuffer().then((bytes) => context.decodeAudioData(bytes)),
-    ]);
-    await amp.loadModel(nam);
-    cab.load(ir);
-    return;
-  }
-  const [nam, ir] = await Promise.all([
-    file.text(),
-    source.kind === 'amp-head' ? fetchIr(context, STOCK_CAB.url) : null,
+/** The rate a `.nam` file says it was trained at; one that doesn't say is 48 kHz. */
+function trainedRate(nam: string): number {
+  const { sample_rate: rate } = JSON.parse(nam) as { sample_rate?: unknown };
+  return typeof rate === 'number' && rate > 0 ? rate : DEFAULT_RATE;
+}
+
+// Known after a model's first load, so later plays open its rig inside the click.
+const rates = new Map<string, number>();
+
+/** Put `source` into a rig at its model's rate; `null` if superseded on the way. */
+async function load(source: PreviewSource, superseded: () => boolean): Promise<Rig | null> {
+  // An IR is heard behind the stock amp; any other source is the amp model.
+  const [file, stockAmp] = await Promise.all([
+    fileOf(source),
+    source.kind === 'ir' ? fetchModel(STOCK_AMP.url) : null,
   ]);
-  await amp.loadModel(nam);
-  cab.load(ir, { mix: STOCK_CAB.mix });
+  const nam = stockAmp ?? (await file.text());
+  if (superseded()) return null;
+
+  const rate = trainedRate(nam);
+  rates.set(source.id, rate);
+  const r = await getRig(rate);
+  const ir =
+    source.kind === 'ir'
+      ? await r.context.decodeAudioData(await file.arrayBuffer())
+      : source.kind === 'amp-head'
+        ? await fetchIr(r.context, STOCK_CAB.url)
+        : null;
+
+  // The rig is shared, so a superseded load must not put its model or cab in it.
+  if (superseded()) return null;
+  await r.amp.loadModel(nam);
+  if (superseded()) return null;
+  r.cab.load(ir, source.kind === 'ir' ? {} : { mix: STOCK_CAB.mix });
+  return r;
 }
 
 // ─── The current preview ─────────────────────────────────────────────────────
@@ -110,28 +159,33 @@ export function previewState(id: string): PreviewState {
 /** Stop whatever is playing. */
 export function stopPreview(): void {
   setCurrent(null);
-  void rig?.then(({ guitar }) => guitar.pause());
+  void rig?.ready.then(({ guitar }) => guitar.pause());
 }
 
 /** Play `source`, or stop it if it is the one playing. Rejects if it fails to load. */
 export async function togglePreview(source: PreviewSource): Promise<void> {
   if (current?.id === source.id) return stopPreview();
 
-  setCurrent({ id: source.id, state: 'loading' });
-  // A later toggle supersedes this one while it loads.
-  const superseded = () => current?.id !== source.id;
+  const request = { id: source.id, state: 'loading' as const };
+  setCurrent(request);
+  // A later toggle or a stop supersedes this one while it loads.
+  const superseded = () => current !== request;
   try {
-    const r = await getRig();
-    r.guitar.pause();
-    await loadInto(r, source);
-    if (superseded()) return;
+    // Opened before anything else, to be inside the click; also silences the
+    // previous preview while this one loads.
+    (await getRig(rates.get(source.id) ?? DEFAULT_RATE)).guitar.pause();
+    const r = await load(source, superseded);
+    if (!r) return;
     await r.context.resume();
+    if (superseded()) return;
     r.guitar.currentTime = 0;
     await r.guitar.play();
     if (superseded()) return r.guitar.pause();
     setCurrent({ id: source.id, state: 'playing' });
   } catch (e) {
-    if (!superseded()) setCurrent(null);
+    // A superseded load can fail just because it was replaced; only report the current one.
+    if (superseded()) return;
+    setCurrent(null);
     throw e;
   }
 }

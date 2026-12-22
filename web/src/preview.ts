@@ -218,9 +218,11 @@ export async function togglePreview(source: PreviewSource): Promise<void> {
     // The previous preview is quiet while this one loads. Only the newest
     // request touches the shared element from here on.
     silence();
-    // Until its file says otherwise, an unseen model takes the present rate.
-    // Started before anything is awaited, to be inside the click.
-    const opened = getRig(rates.get(source.id) ?? rig?.rate ?? DEFAULT_RATE);
+    // Until its file says otherwise, an unseen model takes the present rate, and
+    // an unseen IR the stock amp's, which it plays behind. Started before
+    // anything is awaited, to be inside the click.
+    const present = source.kind === 'ir' ? undefined : rig?.rate;
+    const opened = getRig(rates.get(source.id) ?? present ?? DEFAULT_RATE);
     await startRig(opened);
     if (superseded()) return;
     const r = await load(source, superseded, opened);
